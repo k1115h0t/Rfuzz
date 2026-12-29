@@ -7,6 +7,7 @@ pub const DEFAULT_BODY_PREVIEW_BYTES: usize = 4096;
 #[command(
     name = "rfuzz",
     version,
+    before_help = "rfuzz tui [FILE]   打开离线摘要界面 / Open the offline summary viewer",
     about = "Rust Web Fuzzer，仅用于授权测试 / Rust web fuzzer for authorized testing",
     after_help = "示例 / Examples:
   基础目录扫描 / Basic directory fuzzing:

@@ -1,4 +1,4 @@
-[中文文档](README_CN.md)
+[中文文档](README_CN.md) · [Offline summary viewer](#offline-summary-viewer)
 
 # Rfuzz
 
@@ -77,6 +77,34 @@ Or install it into your local Cargo bin directory:
 ```bash
 cargo install --path .
 ```
+
+---
+
+## Offline summary viewer
+
+Run `rfuzz` without arguments in an interactive terminal. Press **O** to choose a local summary or **D** to explore the example comparison. Press **L** to switch between English and Chinese. The initial language follows the system locale.
+
+```bash
+rfuzz tui --demo
+rfuzz tui --lang en summary.json
+rfuzz tui current.json baseline.json
+```
+
+![Two example summaries in the English terminal viewer](docs/tui-en.png)
+
+The viewer reads aggregate counts from local Rfuzz summary JSON files up to 1 MiB. It opens no linked logs or captures, sends no requests and never starts a job. JSONL and CSV files are separate output formats. The original CLI still handles existing arguments and non-interactive invocations. An explicit `rfuzz tui` requires a terminal for both input and output.
+
+| Key | Action |
+| --- | --- |
+| **O** | Open a summary and clear the previous comparison. |
+| **↑ ↓** / **Enter** / **←** | Select an item, open it or go up one folder. |
+| **P** | Type or paste a path in the file picker. Use **Ctrl+U** to clear it and **F2** to switch languages while typing. |
+| **C** / **S** / **X** | Choose a baseline, swap the two summaries or remove the baseline. Change is the current value minus the baseline. |
+| **Tab** / **1** / **2** | Switch between the overview and error categories. A dash means the value is unavailable. |
+| **R** | Reload the folder or the open summaries. A failed reload keeps the previous data. |
+| **?** / **Esc** / **Q** | Show help, go back or quit. **Ctrl+C** also exits during text entry. |
+
+Use a UTF-8 terminal at least 54 columns wide and 17 rows tall. At 80×24 the viewer also shows percentage bars.
 
 ---
 
