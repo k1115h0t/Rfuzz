@@ -96,6 +96,14 @@ pub fn build_writer(
     }
 }
 
+pub(crate) fn write_summary_json(writer: impl Write, summary: &impl Serialize) -> Result<()> {
+    let mut writer = BufWriter::new(writer);
+    serde_json::to_writer_pretty(&mut writer, summary)?;
+    // Dropping BufWriter would silently discard errors from the final write.
+    writer.flush()?;
+    Ok(())
+}
+
 fn open_text_writer(path: Option<&str>) -> Result<Box<dyn Write + Send>> {
     if let Some(path) = path {
         Ok(Box::new(BufWriter::new(File::create(path)?)))
@@ -143,6 +151,24 @@ mod tests {
     use crate::config::{OutputConfig, OutputFormat};
 
     use super::*;
+
+    #[test]
+    fn summary_propagates_flush_errors() {
+        struct FlushFails;
+
+        impl Write for FlushFails {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Err(io::Error::other("flush failed"))
+            }
+        }
+
+        let result = write_summary_json(FlushFails, &serde_json::json!({"total": 1}));
+        assert_eq!(result.unwrap_err().to_string(), "flush failed");
+    }
 
     #[derive(Clone)]
     struct SharedBuffer(Arc<Mutex<Vec<u8>>>);

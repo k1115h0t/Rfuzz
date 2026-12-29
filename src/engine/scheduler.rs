@@ -1,6 +1,5 @@
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::fs::File;
-use std::io::BufWriter;
 use std::sync::Arc;
 
 use anyhow::{anyhow, Result};
@@ -405,8 +404,7 @@ fn emit_summary(config: &Config, progress: &ProgressReporter) -> Result<()> {
     );
 
     if let Some(path) = &config.output.summary_json {
-        let writer = BufWriter::new(File::create(path)?);
-        serde_json::to_writer_pretty(writer, &summary)?;
+        crate::output::write_summary_json(File::create(path)?, &summary)?;
         eprintln!("  summary json / 摘要 JSON: {path}");
     }
 
