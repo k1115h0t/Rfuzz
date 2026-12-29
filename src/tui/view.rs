@@ -1,9 +1,18 @@
+//! Shared terminal drawing primitives. Mouse targets use the exact rectangles drawn.
+mod dashboard;
+mod files;
+mod welcome;
+
 use std::path::Path;
 
-use ratatui::layout::Rect;
-use ratatui::style::{Color, Style, Stylize};
-use ratatui::text::Line;
-use ratatui::widgets::{Block, Paragraph};
+use ratatui::crossterm::event::{
+    KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
+use ratatui::crossterm::style::Colored;
+use ratatui::layout::{Margin, Position, Rect};
+use ratatui::style::{Color, Stylize};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
 use ratatui::Frame;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -12,17 +21,68 @@ use super::picker::Picker;
 use super::report::{Report, Source, Summary};
 use super::Lang;
 
-const BG: Color = Color::Rgb(14, 22, 34);
-const PANEL: Color = Color::Rgb(23, 36, 52);
-const TEXT: Color = Color::Rgb(232, 239, 248);
-const MUTED: Color = Color::Rgb(156, 178, 202);
-const MINT: Color = Color::Rgb(104, 228, 200);
-const AMBER: Color = Color::Rgb(255, 190, 112);
+const BG: Color = Color::Rgb(14, 16, 24);
+const SURFACE: Color = Color::Rgb(20, 24, 36);
+const LIFT: Color = Color::Rgb(29, 35, 51);
+const EDGE: Color = Color::Rgb(62, 73, 99);
+const HILITE: Color = Color::Rgb(39, 52, 77);
+const TEXT: Color = Color::Rgb(227, 233, 249);
+const MUTED: Color = Color::Rgb(153, 166, 195);
+const CYAN: Color = Color::Rgb(98, 220, 220);
+const BLUE: Color = Color::Rgb(133, 175, 255);
+const VIOLET: Color = Color::Rgb(189, 159, 255);
+const GREEN: Color = Color::Rgb(119, 224, 170);
+const GOLD: Color = Color::Rgb(255, 202, 127);
+const RED: Color = Color::Rgb(255, 134, 152);
+
 const MIN_WIDTH: u16 = 54;
 const MIN_HEIGHT: u16 = 17;
 
+// Remap each semantic color across the complete frame, including popovers.
+fn apply_light_theme(frame: &mut Frame) {
+    let paper = |color| match color {
+        BG => Color::Rgb(239, 242, 249),
+        SURFACE => Color::Rgb(252, 253, 255),
+        LIFT => Color::Rgb(220, 228, 244),
+        EDGE => Color::Rgb(160, 174, 200),
+        HILITE => Color::Rgb(217, 230, 255),
+        TEXT => Color::Rgb(24, 33, 57),
+        MUTED => Color::Rgb(75, 91, 117),
+        CYAN => Color::Rgb(0, 107, 118),
+        Color::Rgb(108, 198, 240) => Color::Rgb(17, 100, 160),
+        BLUE => Color::Rgb(39, 77, 181),
+        Color::Rgb(160, 162, 255) => Color::Rgb(82, 72, 188),
+        VIOLET => Color::Rgb(113, 58, 177),
+        GREEN => Color::Rgb(9, 116, 79),
+        GOLD => Color::Rgb(160, 86, 14),
+        RED => Color::Rgb(182, 45, 78),
+        other => other,
+    };
+    for cell in &mut frame.buffer_mut().content {
+        cell.fg = paper(cell.fg);
+        cell.bg = paper(cell.bg);
+    }
+}
+
 fn row(area: Rect, n: u16) -> Rect {
     Rect::new(area.x, area.y + n, area.width, 1)
+}
+
+fn slice(area: Rect, x: u16, width: u16) -> Rect {
+    Rect::new(
+        area.x + x,
+        area.y,
+        width.min(area.width.saturating_sub(x)),
+        area.height,
+    )
+}
+
+fn tail(area: Rect, width: u16) -> Rect {
+    slice(area, area.width.saturating_sub(width), width)
+}
+
+fn inset(area: Rect, x: u16, y: u16) -> Rect {
+    area.inner(Margin::new(x, y))
 }
 
 fn centered(area: Rect, width: u16, height: u16) -> Rect {
@@ -35,237 +95,10 @@ fn centered(area: Rect, width: u16, height: u16) -> Rect {
     )
 }
 
-fn line<'a>(frame: &mut Frame, area: Rect, text: impl Into<Line<'a>>) {
-    let text = text.into();
-    let style = text.style;
-    frame.render_widget(Paragraph::new(text).style(style), area);
-}
-
-fn bar(frame: &mut Frame, area: Rect, left: Line, right: Line) {
-    frame.render_widget(Block::default().bg(PANEL), area);
-    if left.width() + right.width() < area.width as usize {
-        frame.render_widget(Paragraph::new(right).right_aligned(), area);
+fn clean_tail(text: &str, width: usize) -> String {
+    if width == 0 {
+        return String::new();
     }
-    line(frame, area, left);
-}
-
-pub(super) fn render(frame: &mut Frame, app: &App) {
-    let area = frame.area();
-    let lang = app.lang;
-    let t = |zh, en| lang.t(zh, en);
-    frame.render_widget(Block::default().bg(BG).fg(TEXT), area);
-    if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
-        let msg = t(
-            "请放大终端至 54×17\nCtrl+C 退出",
-            "Resize to 54×17\nCtrl+C Quit",
-        );
-        frame.render_widget(
-            Paragraph::new(msg).centered().fg(AMBER),
-            centered(area, 36, 2),
-        );
-        return;
-    }
-    let canvas = centered(area, 108, 30);
-    let width = canvas.width;
-    let mode = if width < 62 {
-        t("只读   ", "Read only   ")
-    } else {
-        t("离线只读    ", "Offline · read only    ")
-    };
-    let switch = if app.picker.as_ref().is_some_and(|p| p.input.is_some()) {
-        t("F2  English  ", "F2  中文  ")
-    } else {
-        t("L  English  ", "L  中文  ")
-    };
-    bar(
-        frame,
-        row(canvas, 0),
-        Line::from(vec![
-            "  Rfuzz  ".fg(MINT).bold(),
-            t("运行摘要", "Run summaries").bold(),
-        ]),
-        Line::from(vec![mode.fg(MUTED), switch.fg(MINT)]),
-    );
-    let body = Rect::new(canvas.x + 2, canvas.y + 2, width - 4, canvas.height - 4);
-    let footer = if app.help {
-        help(frame, body, lang);
-        t(
-            "  Esc 返回    L 切换语言    Q 退出",
-            "  Esc Back    L Language    Q Quit",
-        )
-    } else if let Some(p) = &app.picker {
-        picker(frame, body, p, lang);
-        if p.input.is_some() {
-            t(
-                "  Enter 打开    Ctrl+U 清空    Esc 取消",
-                "  Enter Open    Ctrl+U Clear    Esc Cancel",
-            )
-        } else {
-            t(
-                "  ↑↓ 选择   Enter 打开   ← 上级   P 路径   Esc 返回",
-                "  ↑↓ Move   Enter Open   ← Up   P Path   Esc Back",
-            )
-        }
-    } else if let Some(report) = &app.current {
-        dashboard(frame, body, app, report);
-        if width >= 80 {
-            t(
-                "  Tab 切换    O 打开    C 对比    R 刷新    ? 帮助    Esc 首页    Q 退出",
-                "  Tab Switch    O Open    C Compare    R Reload    ? Help    Esc Home    Q Quit",
-            )
-        } else {
-            t(
-                "  Tab 切换   O 打开   C 对比   ? 帮助   Q 退出",
-                "  Tab Switch   O Open   C Compare   ? Help   Q Quit",
-            )
-        }
-    } else {
-        home(frame, body, app);
-        t(
-            "  ↑↓ 选择    Enter 确认    ? 帮助    Q 退出",
-            "  ↑↓ Move    Enter Select    ? Help    Q Quit",
-        )
-    };
-    if !app.help {
-        let status = row(canvas, canvas.height - 2);
-        match &app.notice {
-            Some(Notice::Failed(e)) => {
-                line(frame, status, format!("  ! {}", e.message(lang)).fg(AMBER))
-            }
-            Some(Notice::BaselineFailed(e)) => {
-                let which = t("基准", "Baseline");
-                line(
-                    frame,
-                    status,
-                    format!("  ! {which} · {}", e.message(lang)).fg(AMBER),
-                )
-            }
-            Some(Notice::Reloaded) => line(frame, status, t("  已重新读取", "  Reloaded").fg(MINT)),
-            Some(Notice::Sample) => line(
-                frame,
-                status,
-                t(
-                    "  示例数据，按 O 打开文件",
-                    "  Sample data. Press O to open a file",
-                )
-                .fg(AMBER),
-            ),
-            None => {}
-        }
-    }
-    line(
-        frame,
-        row(canvas, canvas.height - 1),
-        Line::from(footer).bg(PANEL).fg(TEXT),
-    );
-}
-
-fn home(frame: &mut Frame, area: Rect, app: &App) {
-    let t = |zh, en| app.lang.t(zh, en);
-    let card = centered(area, 62, 13);
-    line(
-        frame,
-        row(card, 0),
-        t("查看运行摘要", "Review a run").bold().fg(MINT),
-    );
-    line(
-        frame,
-        row(card, 2),
-        t(
-            "打开本地 JSON 摘要，或用示例体验两次运行的对比。",
-            "Open a local JSON summary or try the demo.",
-        )
-        .fg(MUTED),
-    );
-    let items = [
-        ("O", t("打开摘要", "Open a summary")),
-        ("D", t("查看示例对比", "Try a comparison")),
-        ("?", t("快捷键帮助", "Keyboard shortcuts")),
-        ("Q", t("退出", "Quit")),
-    ];
-    for (i, (key, label)) in items.iter().enumerate() {
-        let selected = i == app.home_index;
-        let style = if selected {
-            Style::new().bg(MINT).fg(BG).bold()
-        } else {
-            Style::new().bg(PANEL).fg(TEXT)
-        };
-        let prefix = if selected { "  ›  " } else { "     " };
-        let text = format!("{prefix}{key}    {label}");
-        line(
-            frame,
-            row(card, 4 + i as u16 * 2),
-            Line::from(text).style(style),
-        );
-    }
-}
-
-fn help(frame: &mut Frame, area: Rect, lang: Lang) {
-    let t = |zh, en| lang.t(zh, en);
-    let card = centered(area, 72, 13);
-    line(
-        frame,
-        row(card, 0),
-        t("快捷键", "Keyboard shortcuts").bold().fg(MINT),
-    );
-    let entries = [
-        (
-            "O",
-            t("打开文件，清除原对比", "Open a file and clear comparison"),
-        ),
-        (
-            "P",
-            t(
-                "在文件列表内输入或粘贴路径",
-                "Type or paste a path in the picker",
-            ),
-        ),
-        (
-            "C",
-            t(
-                "选择基准文件，变化 = 当前 − 基准",
-                "Compare. Change = current − baseline",
-            ),
-        ),
-        (
-            "S / X",
-            t("交换文件 / 移除基准", "Swap files / remove baseline"),
-        ),
-        (
-            "Tab / 1 / 2",
-            t("切换概览和错误分类", "Overview / error categories"),
-        ),
-        (
-            "R",
-            t("重新读取摘要或文件列表", "Reload summaries or folder"),
-        ),
-        (
-            "L / F2",
-            t("切换语言，输入路径时用 F2", "Language. Use F2 while typing"),
-        ),
-        ("Esc", t("取消或返回上一级", "Cancel or go back")),
-        ("Q / Ctrl+C", t("退出", "Quit")),
-    ];
-    for (i, (keys, label)) in entries.into_iter().enumerate() {
-        line(
-            frame,
-            row(card, 2 + i as u16),
-            Line::from(vec![format!("{keys:<14}").fg(MINT), label.into()]),
-        );
-    }
-    line(
-        frame,
-        row(card, 12),
-        t(
-            "仅查看本地摘要，不读取关联日志。",
-            "Only summary files are read.",
-        )
-        .fg(MUTED),
-    );
-}
-
-// Avoid terminal controls and visual reordering from untrusted file names.
-fn safe_tail(text: &str, width: usize) -> String {
     let clean: String = text.chars().map(|c| {
         if c.is_control() || matches!(c, '\u{061c}' | '\u{200e}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}') {
             '�'
@@ -274,7 +107,7 @@ fn safe_tail(text: &str, width: usize) -> String {
     if clean.width() <= width {
         return clean;
     }
-    let mut space = width.saturating_sub(1);
+    let mut space = width - 1;
     let mut start = clean.len();
     for (i, c) in clean.char_indices().rev() {
         let Some(left) = space.checked_sub(c.width().unwrap_or(0)) else {
@@ -287,319 +120,387 @@ fn safe_tail(text: &str, width: usize) -> String {
 }
 
 fn path_label(path: &Path, width: u16) -> String {
-    safe_tail(&path.to_string_lossy(), width as usize)
+    clean_tail(&path.to_string_lossy(), width as usize)
 }
 
-fn picker(frame: &mut Frame, area: Rect, p: &Picker, lang: Lang) {
-    let t = |zh, en| lang.t(zh, en);
-    let title = if p.baseline {
-        t("选择基准摘要", "Choose a baseline")
-    } else {
-        t("打开摘要", "Open a summary")
-    };
-    let count = if p.truncated {
-        t("列表已截断，按 P", "Partial list · P for path").to_owned()
-    } else {
-        format!(
-            "{} / {}",
-            (p.selected + 1).min(p.entries.len()),
-            p.entries.len()
-        )
-    };
-    bar(
-        frame,
-        row(area, 0),
-        title.fg(MINT).bold().into(),
-        count.fg(MUTED).into(),
-    );
-    line(
-        frame,
-        row(area, 1),
-        path_label(&p.dir, area.width).fg(MUTED),
-    );
-    if let Some(text) = &p.input {
-        line(
-            frame,
-            row(area, 4),
-            t("输入文件或目录路径", "Enter a file or folder path").bold(),
-        );
-        let shown = safe_tail(text, area.width as usize - 4);
-        let pos = area.x + 2 + shown.width() as u16;
-        line(
-            frame,
-            row(area, 6),
-            Line::from(format!("> {shown}")).bg(PANEL).fg(MINT),
-        );
-        frame.set_cursor_position((pos, area.y + 6));
-        line(
-            frame,
-            row(area, 8),
-            t(
-                "相对路径从上面的目录开始。",
-                "Relative paths start in the folder above.",
-            )
-            .fg(MUTED),
-        );
-        return;
-    }
-    if p.entries.is_empty() {
-        line(
-            frame,
-            row(area, 4),
-            t(
-                "没有 JSON 文件或子目录，按 P 输入路径。",
-                "No JSON files or folders. Press P for a path.",
-            )
-            .fg(MUTED),
-        );
-    }
-    let height = area.height as usize - 3;
-    let first = p
-        .selected
-        .saturating_sub(height / 2)
-        .min(p.entries.len().saturating_sub(height));
-    for (i, entry) in p.entries.iter().enumerate().skip(first).take(height) {
-        let label = entry.path.file_name().unwrap_or_default().to_string_lossy();
-        let name = safe_tail(&label, area.width as usize - 10);
-        let kind = if entry.is_dir {
-            t("目录", "DIR ")
-        } else {
-            "JSON"
-        };
-        let (mark, style) = if i == p.selected {
-            ("›", Style::new().bg(MINT).fg(BG).bold())
-        } else {
-            (
-                " ",
-                Style::new().fg(if entry.is_dir { MUTED } else { TEXT }),
-            )
-        };
-        let text = format!(" {mark} {kind}  {name}");
-        line(
-            frame,
-            row(area, 3 + (i - first) as u16),
-            Line::from(text).style(style),
-        );
-    }
+fn name(path: &Path, width: u16) -> String {
+    clean_tail(
+        &path.file_name().unwrap_or_default().to_string_lossy(),
+        width as usize,
+    )
 }
 
-fn dashboard(frame: &mut Frame, area: Rect, app: &App, current: &Report) {
-    let t = |zh, en| app.lang.t(zh, en);
-    let tab = |label: &'static str, active| {
-        if active {
-            label.bg(MINT).fg(BG).bold().underlined()
-        } else {
-            label.fg(MUTED)
-        }
-    };
-    let tabs = Line::from(vec![
-        tab(t(" 1 概览 ", " 1 Overview "), !app.errors_tab),
-        tab(t(" 2 错误分类 ", " 2 Errors "), app.errors_tab),
-    ]);
-    let hint = if app.baseline.is_some() {
-        t("S 交换   X 移除基准", "S Swap   X Clear")
-    } else {
-        t("C 选择基准", "C Add baseline")
-    };
-    bar(frame, row(area, 0), tabs, hint.fg(MUTED).into());
-    let source = |label: &'static str, report: &Report| {
-        let name = match &report.source {
-            Source::File(path) => path_label(path, area.width - 11).fg(TEXT),
-            Source::ExampleA => t("示例 A", "Sample A").fg(AMBER),
-            Source::ExampleB => t("示例 B", "Sample B").fg(AMBER),
-        };
-        Line::from(vec![label.fg(MUTED), name])
-    };
-    line(
-        frame,
-        row(area, 1),
-        source(t("当前   ", "Current   "), current),
-    );
-    if let Some(old) = &app.baseline {
-        line(frame, row(area, 2), source(t("基准   ", "Baseline  "), old));
-    }
-    let start = if area.height >= 16 { 5 } else { 3 };
-    let baseline = app.baseline.as_ref().map(|r| &r.summary);
-    let summary = &current.summary;
-    let metrics = rows(summary, app.lang, app.errors_tab);
-    let other = baseline.map(|s| rows(s, app.lang, app.errors_tab));
-    let largest = metrics
-        .iter()
-        .filter_map(|(_, n)| *n)
-        .max()
-        .unwrap_or_default()
-        .max(1);
-    let col = (area.width - 16) / 3;
-    let label = if app.errors_tab {
-        t("错误类型", "Category")
-    } else {
-        t("统计项", "Metric")
-    };
-    line(
-        frame,
-        row(area, start),
-        Line::from(label).fg(MUTED).bg(PANEL),
-    );
-    let column = |y, idx| Rect::new(area.right() - col * (3 - idx), area.y + y, col, 1);
-    let headers = if baseline.is_some() {
-        [
-            t("当前", "Current"),
-            t("基准", "Baseline"),
-            t("变化", "Change"),
-        ]
-    } else {
-        [t("数量", "Count"), "", t("相对大小", "Relative")]
-    };
-    for (i, title) in headers.iter().enumerate() {
-        frame.render_widget(
-            Paragraph::new(*title).right_aligned().fg(MUTED),
-            column(start, i as u16),
-        );
-    }
-    for (i, (label, value)) in metrics.into_iter().enumerate() {
-        let y = start + 1 + i as u16;
-        line(
-            frame,
-            row(area, y),
-            Line::from(label).bg(if i % 2 == 1 { PANEL } else { BG }),
-        );
-        let number = |v: Option<u64>| {
-            v.map_or_else(|| "—".to_owned(), |n| format_number(n.into(), col, false))
-        };
-        frame.render_widget(
-            Paragraph::new(number(value)).right_aligned().fg(MINT),
-            column(y, 0),
-        );
-        if let Some(old) = &other {
-            let previous = old[i].1;
-            let delta = match (value, previous) {
-                (Some(a), Some(b)) => format_number(i128::from(a) - i128::from(b), col, true),
-                _ => "—".to_owned(),
-            };
-            frame.render_widget(
-                Paragraph::new(number(previous)).right_aligned(),
-                column(y, 1),
-            );
-            frame.render_widget(
-                Paragraph::new(delta).right_aligned().fg(MUTED),
-                column(y, 2),
-            );
-        } else if let Some(n) = value {
-            let length = (n as u128 * (col * 2 - 2) as u128 / largest as u128) as usize;
-            let rect = Rect::new(column(y, 1).x + 2, area.y + y, col * 2 - 2, 1);
-            line(frame, rect, "━".repeat(length).fg(MINT));
-        }
-    }
-    if area.height >= 19 {
-        let y = area.height - 5;
-        let title = if app.errors_tab {
-            t("错误数 / 请求数", "Errors / requests")
-        } else {
-            t("已完成 / 总计", "Completed / total")
-        };
-        line(frame, row(area, y), title.fg(MUTED));
-        let ratio = |s: &Summary| {
-            if app.errors_tab {
-                (s.errors, s.requests)
-            } else {
-                (s.completed, s.total)
-            }
-        };
-        let (value, total) = ratio(summary);
-        proportion(
-            frame,
-            row(area, y + 1),
-            t("当前", "Current"),
-            value,
-            total,
-            MINT,
-        );
-        if let Some(old) = baseline {
-            let (value, total) = ratio(old);
-            proportion(
-                frame,
-                row(area, y + 2),
-                t("基准", "Baseline"),
-                value,
-                total,
-                MUTED,
-            );
-        }
-    }
-    if area.height >= 16 {
-        let note = if app.errors_tab
-            && (summary.error_counts.is_none()
-                || baseline.is_some_and(|s| s.error_counts.is_none()))
-        {
-            t(
-                "— 表示摘要未记录错误分类",
-                "— means the breakdown is unavailable",
-            )
-        } else if baseline.is_some() {
-            t("变化 = 当前 − 基准", "Change = current − baseline")
-        } else {
-            t(
-                "条形长度按本页最大值计算",
-                "Bars are scaled to the largest value on this tab",
-            )
-        };
-        line(frame, row(area, area.height - 1), note.fg(MUTED));
-    }
-}
-
-fn proportion(frame: &mut Frame, area: Rect, label: &str, value: u64, total: u64, color: Color) {
-    line(frame, area, label.fg(color));
-    if total == 0 || value > total {
-        frame.render_widget(Paragraph::new("—").right_aligned().fg(MUTED), area);
-        return;
-    }
-    let width = area.width as usize - 19;
-    let filled = (value as u128 * width as u128 / total as u128) as usize;
-    let bar = Line::from(vec![
-        "━".repeat(filled).fg(color),
-        "─".repeat(width - filled).fg(MUTED),
-    ]);
-    line(frame, Rect::new(area.x + 10, area.y, width as u16, 1), bar);
-    let pct = format!("{:.1}%", 100.0 * value as f64 / total as f64);
-    frame.render_widget(Paragraph::new(pct).right_aligned().fg(color), area);
-}
-
-fn rows(s: &Summary, lang: Lang, errors: bool) -> Vec<(&'static str, Option<u64>)> {
-    let t = |zh, en| lang.t(zh, en);
-    if errors {
-        let e = s.error_counts.as_ref();
-        vec![
-            (t("超时", "Timeout"), e.map(|n| n.timeout)),
-            ("DNS", e.map(|n| n.dns)),
-            (t("连接", "Connection"), e.map(|n| n.connect)),
-            ("TLS", e.map(|n| n.tls)),
-            (t("重定向", "Redirect"), e.map(|n| n.redirect)),
-            (
-                t("文件描述符", "File descriptor"),
-                e.map(|n| n.file_descriptor),
-            ),
-            (t("请求", "Request"), e.map(|n| n.request)),
-            (t("其他", "Other"), e.map(|n| n.other)),
-        ]
-    } else {
-        vec![
-            (t("总计", "Total"), Some(s.total)),
-            (t("已完成", "Completed"), Some(s.completed)),
-            (t("请求数", "Requests"), Some(s.requests)),
-            (t("匹配", "Matched"), Some(s.matched)),
-            (t("已过滤", "Filtered"), Some(s.filtered)),
-            (t("错误", "Errors"), Some(s.errors)),
-            (t("已跳过", "Skipped"), Some(s.skipped)),
-        ]
-    }
-}
-
-fn format_number(n: i128, width: u16, signed: bool) -> String {
+fn number(n: i128, width: u16, signed: bool) -> String {
     let sign = if signed && n > 0 { "+" } else { "" };
-    let exact = format!("{sign}{n}");
-    if exact.len() < width as usize {
-        exact
+    let raw = format!("{sign}{n}");
+    let digits = n.unsigned_abs().to_string();
+    let spaced = raw.len() + (digits.len() - 1) / 3;
+    if spaced <= width as usize {
+        let mut out = String::with_capacity(spaced);
+        out.push_str(if n < 0 { "-" } else { sign });
+        for (i, c) in digits.chars().enumerate() {
+            if i > 0 && (digits.len() - i) % 3 == 0 {
+                out.push(',');
+            }
+            out.push(c);
+        }
+        out
+    } else if raw.len() <= width as usize {
+        raw
     } else {
-        format!("~{sign}{:.3e}", n as f64)
+        let precision = width.saturating_sub(7).min(3) as usize;
+        let label = format!("~{sign}{:.*e}", precision, n as f64);
+        if label.len() <= width as usize {
+            label
+        } else {
+            "…".into()
+        }
+    }
+}
+
+fn pct(n: u64, total: u64) -> String {
+    if total == 0 || n > total {
+        return "—".to_owned();
+    }
+    let tenths = (n as u128 * 1000 + total as u128 / 2) / total as u128;
+    if n > 0 && tenths == 0 {
+        return "<0.1%".into();
+    }
+    if n < total && tenths == 1000 {
+        return ">99.9%".into();
+    }
+    format!("{}.{:01}%", tenths / 10, tenths % 10)
+}
+
+#[derive(Clone, Copy)]
+enum Target {
+    Key(KeyCode),
+    Metric(usize),
+    File(usize),
+}
+
+#[derive(Default)]
+pub(super) struct Targets(Vec<(Rect, Target)>);
+
+impl Targets {
+    pub fn mouse(&self, app: &mut App, event: MouseEvent) -> bool {
+        use KeyCode::*;
+        let code = match event.kind {
+            MouseEventKind::ScrollUp => Up,
+            MouseEventKind::ScrollDown => Down,
+            MouseEventKind::Down(MouseButton::Left) => {
+                let pos = Position::new(event.column, event.row);
+                let Some((_, action)) = self.0.iter().rev().find(|(r, _)| r.contains(pos)) else {
+                    return false;
+                };
+                match *action {
+                    Target::Key(code) => code,
+                    Target::Metric(index) => {
+                        if index == app.selected_metric() {
+                            return app.key(KeyEvent::new(Enter, KeyModifiers::NONE));
+                        }
+                        app.focus_metric(index);
+                        app.notice = None;
+                        return false;
+                    }
+                    Target::File(index) => {
+                        let Some(picker) = &mut app.picker else {
+                            return false;
+                        };
+                        if picker.selected != index {
+                            picker.select(index);
+                            app.notice = None;
+                            return false;
+                        }
+                        Enter
+                    }
+                }
+            }
+            _ => return false,
+        };
+        if code == Char('\u{15}') {
+            app.key(KeyEvent::new(Char('u'), KeyModifiers::CONTROL))
+        } else {
+            app.key(KeyEvent::new(code, KeyModifiers::NONE))
+        }
+    }
+}
+
+struct Ui<'a, 'b> {
+    frame: &'a mut Frame<'b>,
+    lang: Lang,
+    targets: &'a mut Targets,
+}
+
+impl Ui<'_, '_> {
+    fn line<'t>(&mut self, area: Rect, text: impl Into<Line<'t>>) {
+        let line = text.into();
+        let style = line.style;
+        self.frame
+            .render_widget(Paragraph::new(line).style(style), area);
+    }
+
+    fn right<'t>(&mut self, area: Rect, text: impl Into<Line<'t>>) {
+        self.line(area, text.into().right_aligned());
+    }
+
+    fn center<'t>(&mut self, area: Rect, text: impl Into<Line<'t>>) {
+        self.line(area, text.into().centered());
+    }
+
+    fn paint(&mut self, area: Rect, color: Color) {
+        self.frame.render_widget(Block::new().bg(color), area);
+    }
+
+    fn panel(&mut self, area: Rect, title: &str, accent: Color, focused: bool) -> Rect {
+        let block = Block::bordered()
+            .border_type(BorderType::Rounded)
+            .border_style(if focused { accent } else { EDGE })
+            .title(format!(" {title} ").fg(accent).bold())
+            .bg(SURFACE);
+        self.frame.render_widget(block, area);
+        inset(area, 2, 1)
+    }
+
+    fn bind(&mut self, area: Rect, key: KeyCode) {
+        self.targets.0.push((area, Target::Key(key)));
+    }
+
+    fn meter(&mut self, area: Rect, value: u64, max: u64, color: Color) {
+        let length = area.width as usize;
+        let ticks = if max == 0 || value == 0 || value > max {
+            0
+        } else {
+            ((value as u128 * length as u128 + max as u128 / 2) / max as u128).max(1) as usize
+        };
+        let filled = "━".repeat(ticks);
+        let rest = "┄".repeat(length.saturating_sub(ticks));
+        self.line(area, Line::from(vec![filled.fg(color), rest.fg(EDGE)]));
+    }
+
+    fn backdrop(&mut self, area: Rect) {
+        self.targets.0.clear();
+        self.frame
+            .buffer_mut()
+            .set_style(area, ratatui::style::Style::new().fg(EDGE).bg(BG));
+    }
+}
+
+pub(super) fn render(frame: &mut Frame, app: &App, targets: &mut Targets) {
+    targets.0.clear();
+    let lang = app.lang;
+    let area = frame.area();
+    frame.render_widget(Block::new().bg(BG).fg(TEXT), area);
+    if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
+        let msg = lang.t(
+            "请放大终端至 54×17\nCtrl+C 退出",
+            "Resize to 54×17\nCtrl+C Quit",
+        );
+        frame.render_widget(
+            Paragraph::new(msg).centered().fg(GOLD),
+            centered(area, 36, 2),
+        );
+        return;
+    }
+    let mut ui = Ui {
+        frame,
+        lang,
+        targets,
+    };
+    let canvas = centered(area, 136, 36);
+    let page = inset(canvas, if canvas.width >= 72 { 1 } else { 0 }, 0);
+    let top = if page.height >= 22 { 2 } else { 1 };
+    let body = Rect::new(page.x, page.y + top, page.width, page.height - top - 2);
+    header(&mut ui, row(page, 0), app);
+    if let Some(picker) = &app.picker {
+        files::draw(&mut ui, body, picker);
+    } else if let Some(current) = &app.current {
+        dashboard::draw(&mut ui, body, app, current);
+    } else {
+        welcome::draw(&mut ui, body, app.home_index);
+    }
+    footer(&mut ui, row(page, page.height - 1), app);
+    if let Some(notice) = &app.notice {
+        let (s, color) = match notice {
+            Notice::Failed(e) => (e.message(lang), RED),
+            Notice::BaselineFailed(e) => (
+                format!("{} · {}", lang.t("基准", "Baseline"), e.message(lang)),
+                RED,
+            ),
+            Notice::Reloaded => (lang.t("已重新读取", "Reloaded").to_owned(), GREEN),
+            Notice::Sample => (
+                lang.t(
+                    "示例数据，按 O 打开文件",
+                    "Sample data. Press O to open a file",
+                )
+                .to_owned(),
+                GOLD,
+            ),
+        };
+        ui.center(row(page, page.height - 2), s.fg(color).bold());
+    }
+    if app.help {
+        ui.backdrop(canvas);
+        welcome::help(&mut ui, canvas);
+    } else if app.detail {
+        ui.backdrop(canvas);
+        dashboard::inspect(&mut ui, canvas, app);
+    }
+    if app.light {
+        apply_light_theme(ui.frame);
+    }
+}
+
+fn header(ui: &mut Ui, area: Rect, app: &App) {
+    use KeyCode::*;
+    let t = |zh, en| app.lang.t(zh, en);
+    let compact = area.width < 74;
+    let typing = app.picker.as_ref().is_some_and(Picker::typing);
+    let switching = if typing {
+        t("F2  English", "F2  中文")
+    } else {
+        t("L  English", "L  中文")
+    };
+    let switch = tail(area, switching.width() as u16 + 1);
+    ui.line(switch, switching.fg(MUTED).bold());
+    ui.bind(switch, F(2));
+    if !typing
+        && !Colored::ansi_color_disabled_memoized()
+        && (area.width >= 68 || (app.current.is_none() && app.picker.is_none()))
+    {
+        let theme = slice(area, switch.x - area.x - if compact { 10 } else { 21 }, 10);
+        let label = if app.light {
+            t("T  深色", "T  Dark")
+        } else {
+            t("T  浅色", "T  Light")
+        };
+        ui.line(theme, label.fg(MUTED));
+        ui.bind(theme, Char('t'));
+    }
+    if !typing && !compact {
+        let help = slice(area, switch.x - area.x - 10, 9);
+        ui.line(help, t("?  帮助", "?  Help").fg(MUTED));
+        ui.bind(help, Char('?'));
+    }
+    let brand = Line::from(vec![
+        " ▂▄".fg(CYAN),
+        "▆".fg(BLUE),
+        "█ ".fg(VIOLET),
+        "Rfuzz".fg(TEXT).bold(),
+    ]);
+    if let Some(p) = &app.picker {
+        ui.line(area, brand);
+        ui.line(
+            slice(area, 14, 24),
+            if p.baseline {
+                t("选择基准摘要", "Choose a baseline").fg(VIOLET).bold()
+            } else {
+                t("打开摘要", "Open a summary").fg(CYAN).bold()
+            },
+        );
+    } else if app.current.is_some() {
+        ui.line(area, brand);
+        ui.bind(slice(area, 0, 12), Esc);
+        let mut x = if compact { 12 } else { 16 };
+        for (i, label) in [t("1 概览", "1 Overview"), t("2 错误分类", "2 Errors")]
+            .iter()
+            .enumerate()
+        {
+            let w = label.width() as u16 + 3;
+            let tab = slice(area, x, w);
+            let text = if app.errors_tab == (i == 1) {
+                format!("› {label} ").fg(BG).bg(BLUE).bold()
+            } else {
+                format!("  {label} ").fg(MUTED)
+            };
+            ui.line(tab, text);
+            ui.bind(tab, Char(if i == 0 { '1' } else { '2' }));
+            x += w + 1;
+        }
+        if area.width >= 104 {
+            ui.line(
+                slice(area, switch.x - area.x - 37, 14),
+                t("● 本地只读", "● Read only").fg(CYAN),
+            );
+        }
+    } else {
+        ui.line(
+            area,
+            Line::from(vec![
+                " ● ".fg(GREEN),
+                t("本地只读", "Local · read only").fg(MUTED),
+            ]),
+        );
+    }
+}
+
+fn footer(ui: &mut Ui, area: Rect, app: &App) {
+    use KeyCode::*;
+    let t = |zh, en| app.lang.t(zh, en);
+    let mut keys: Vec<(&str, &str, KeyCode)> = Vec::new();
+    if let Some(p) = &app.picker {
+        keys.push(("Enter", t("打开", "Open"), Enter));
+        if p.typing() {
+            if p.filter.is_some() {
+                keys.push(("↑↓", t("选择", "Move"), Down));
+            }
+            keys.push(("^U", t("清空", "Clear"), Char('\u{15}')));
+            keys.push(("Esc", t("取消", "Cancel"), Esc));
+        } else {
+            keys.extend([
+                ("/", t("筛选", "Filter"), Char('/')),
+                ("P", t("路径", "Path"), Char('p')),
+                ("←", t("上级", "Up"), Left),
+                ("Esc", t("返回", "Back"), Esc),
+            ]);
+        }
+    } else if app.current.is_some() {
+        keys.extend([
+            ("O", t("打开", "Open"), Char('o')),
+            ("C", t("对比", "Compare"), Char('c')),
+        ]);
+        if app.baseline.is_some() {
+            keys.extend([
+                ("S", t("交换", "Swap"), Char('s')),
+                ("X", t("移除", "Clear"), Char('x')),
+            ]);
+        }
+        if area.width >= 76 || app.baseline.is_none() {
+            keys.push(("R", t("刷新", "Reload"), Char('r')));
+        }
+        if area.width >= 70 {
+            keys.push(("Esc", t("首页", "Home"), Esc));
+        }
+        keys.push(("Q", t("退出", "Quit"), Char('q')));
+    } else {
+        keys.extend([
+            ("↑↓", t("选择", "Move"), Down),
+            ("Enter", t("确认", "Select"), Enter),
+            ("?", t("帮助", "Help"), Char('?')),
+            ("Q", t("退出", "Quit"), Char('q')),
+        ]);
+    }
+    let width = |key: &str, label: &str| (key.width() + label.width() + 3) as u16;
+    let total: u16 = keys.iter().map(|(key, label, _)| width(key, label)).sum();
+    let gap = ((area.width.saturating_sub(total)) / (keys.len() as u16 - 1)).min(4);
+    let mut x = (area
+        .width
+        .saturating_sub(total + gap * (keys.len() as u16 - 1)))
+        / 2;
+    for (key, label, code) in keys {
+        let w = width(key, label);
+        let slot = slice(area, x, w);
+        ui.line(
+            slot,
+            Line::from(vec![
+                format!(" {key} ").bg(LIFT).fg(BLUE).bold(),
+                format!(" {label}").fg(TEXT),
+            ]),
+        );
+        ui.bind(slot, code);
+        if key == "↑↓" {
+            ui.bind(slice(slot, 0, 2), Up);
+        }
+        x += w + gap;
     }
 }

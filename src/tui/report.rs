@@ -72,10 +72,10 @@ impl Report {
     }
 
     pub fn demo(baseline: bool) -> Self {
-        let (completed, matched, filtered, timeout, connect) = if baseline {
-            (960, 160, 780, 12, 8)
+        let (completed, matched, filtered, timeout, connect, dns) = if baseline {
+            (960, 308, 632, 11, 5, 4)
         } else {
-            (1000, 172, 820, 5, 3)
+            (1000, 172, 820, 5, 2, 1)
         };
         Self {
             source: if baseline {
@@ -89,12 +89,12 @@ impl Report {
                 requests: completed,
                 matched,
                 filtered,
-                errors: timeout + connect,
+                errors: timeout + connect + dns,
                 skipped: 0,
                 error_counts: Some(ErrorCounts {
                     timeout,
                     connect,
-                    dns: 0,
+                    dns,
                     tls: 0,
                     redirect: 0,
                     file_descriptor: 0,

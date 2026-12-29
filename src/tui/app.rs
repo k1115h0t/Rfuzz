@@ -21,8 +21,11 @@ pub(super) struct App {
     pub picker: Option<Picker>,
     pub errors_tab: bool,
     pub help: bool,
+    pub detail: bool,
+    pub light: bool,
     pub home_index: usize,
     pub notice: Option<Notice>,
+    focus: [usize; 2],
     dir: PathBuf,
 }
 
@@ -36,8 +39,11 @@ impl App {
             picker: None,
             errors_tab: false,
             help: false,
+            detail: false,
+            light: false,
             home_index: 0,
             notice: None,
+            focus: [0, 0],
         }
     }
 
@@ -45,6 +51,15 @@ impl App {
         self.current = Some(Report::demo(false));
         self.baseline = Some(Report::demo(true));
         self.errors_tab = false;
+        self.focus = [5, 0];
+    }
+
+    pub fn selected_metric(&self) -> usize {
+        self.focus[usize::from(self.errors_tab)]
+    }
+
+    pub fn focus_metric(&mut self, index: usize) {
+        self.focus[usize::from(self.errors_tab)] = index.min(if self.errors_tab { 7 } else { 6 });
     }
 
     pub fn open(&mut self, path: PathBuf, baseline: bool) {
@@ -59,6 +74,7 @@ impl App {
                     self.current = Some(report);
                     self.baseline = None;
                     self.errors_tab = false;
+                    self.focus = [1, 0];
                 }
                 self.picker = None;
                 self.notice = None;
@@ -98,7 +114,8 @@ impl App {
     }
 
     pub fn paste(&mut self, text: &str) {
-        if let Some(picker) = &mut self.picker {
+        if let Some(picker) = self.picker.as_mut().filter(|picker| picker.typing()) {
+            self.notice = None;
             picker.type_text(text);
         }
     }
@@ -122,17 +139,20 @@ impl App {
             self.lang.toggle();
             return false;
         }
-        if self.picker.as_ref().is_some_and(|p| p.input.is_some()) {
+        if self.picker.as_ref().is_some_and(Picker::typing) {
             self.notice = None;
-            self.edit_path(event.code, ctrl);
+            self.edit_text(event.code, ctrl);
             return false;
         }
         let key = match event.code {
+            Char('j') => Down,
+            Char('k') => Up,
             Char(c) => Char(c.to_ascii_lowercase()),
             code => code,
         };
         match key {
             Char('l') => self.lang.toggle(),
+            Char('t') => self.light = !self.light,
             Char('q') => return true,
             Char('?') | F(1) => self.help = !self.help,
             _ if self.help => {
@@ -140,6 +160,11 @@ impl App {
                     self.help = false;
                 }
             }
+            _ if self.detail => match key {
+                Esc | Enter => self.detail = false,
+                Up | Down | Home | End => self.report_key(key),
+                _ => {}
+            },
             _ => {
                 self.notice = None;
                 if self.picker.is_some() {
@@ -181,6 +206,14 @@ impl App {
             Tab | BackTab | Left | Right => self.errors_tab = !self.errors_tab,
             Char('1') => self.errors_tab = false,
             Char('2') => self.errors_tab = true,
+            Enter => self.detail = true,
+            Up | Down => {
+                let count = if self.errors_tab { 8 } else { 7 };
+                let step = if key == Up { count - 1 } else { 1 };
+                self.focus_metric((self.selected_metric() + step) % count);
+            }
+            Home => self.focus_metric(0),
+            End => self.focus_metric(usize::MAX),
             Char('o') => self.browse(false),
             Char('c') => self.browse(true),
             Char('x') => self.baseline = None,
@@ -192,21 +225,31 @@ impl App {
         }
     }
 
-    fn edit_path(&mut self, key: KeyCode, ctrl: bool) {
+    fn edit_text(&mut self, key: KeyCode, ctrl: bool) {
         use KeyCode::*;
         let Some(picker) = &mut self.picker else {
             return;
         };
-        let Some(input) = &mut picker.input else {
-            return;
-        };
+        let filtering = picker.filter.is_some();
         match key {
+            Esc if filtering => picker.set_filter(None),
             Esc => picker.input = None,
             Enter => self.choose(),
-            Backspace => {
-                input.pop();
+            Up if filtering => picker.move_by(-1),
+            Down if filtering => picker.move_by(1),
+            Backspace | Char('u' | 'U') if key == Backspace || ctrl => {
+                let Some(input) = picker.input.as_mut().or(picker.filter.as_mut()) else {
+                    return;
+                };
+                if key == Backspace {
+                    input.pop();
+                } else {
+                    input.clear();
+                }
+                if filtering {
+                    picker.set_filter(picker.filter.clone());
+                }
             }
-            Char('u' | 'U') if ctrl => input.clear(),
             Char(c) if !ctrl => picker.type_text(&c.to_string()),
             _ => {}
         }
@@ -225,7 +268,8 @@ impl App {
             End => picker.move_by(isize::MAX),
             PageUp => picker.move_by(-8),
             PageDown => picker.move_by(8),
-            Char('p') | Char('/') => picker.input = Some(String::new()),
+            Char('p') => picker.input = Some(String::new()),
+            Char('/') => picker.set_filter(Some(String::new())),
             Backspace | Left | Char('r') => {
                 let mut dir = picker.dir.clone();
                 if key != Char('r') {

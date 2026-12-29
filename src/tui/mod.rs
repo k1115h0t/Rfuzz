@@ -12,7 +12,10 @@ use std::path::PathBuf;
 
 use anyhow::{bail, Result};
 use clap::{Parser, ValueEnum};
-use ratatui::crossterm::event::{self, DisableBracketedPaste, EnableBracketedPaste, Event};
+use ratatui::crossterm::event::{
+    self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+    Event, KeyEventKind, MouseEventKind,
+};
 use ratatui::crossterm::execute;
 
 use app::App;
@@ -118,7 +121,7 @@ pub(crate) fn run() -> Result<()> {
     }
 
     // Restore even if terminal setup, drawing or input fails. Ratatui also installs
-    // a panic hook for the alternate screen. The paste guard unwinds independently.
+    // a panic hook for the alternate screen. Input modes unwind independently.
     let result = run_terminal(&mut app);
     let restored = ratatui::try_restore();
     result?;
@@ -126,27 +129,48 @@ pub(crate) fn run() -> Result<()> {
     Ok(())
 }
 
-struct PasteGuard;
+struct InputGuard;
 
-impl Drop for PasteGuard {
+impl Drop for InputGuard {
     fn drop(&mut self) {
-        let _ = execute!(io::stdout(), DisableBracketedPaste);
+        let _ = execute!(io::stdout(), DisableMouseCapture, DisableBracketedPaste);
     }
 }
 
 fn run_terminal(app: &mut App) -> io::Result<()> {
     let mut terminal = ratatui::try_init()?;
-    let _paste = PasteGuard;
-    execute!(io::stdout(), EnableBracketedPaste)?;
+    let _input = InputGuard;
+    execute!(io::stdout(), EnableBracketedPaste, EnableMouseCapture)?;
+    let mut targets = view::Targets::default();
     loop {
-        terminal.draw(|frame| view::render(frame, app))?;
-        match event::read()? {
-            Event::Key(key) if app.key(key) => break,
-            Event::Paste(text) => app.paste(&text),
-            _ => {}
+        terminal.draw(|frame| view::render(frame, app, &mut targets))?;
+        // Moving the pointer over the terminal should not redraw a static report.
+        loop {
+            let quit = match event::read()? {
+                Event::Key(key) if key.kind != KeyEventKind::Release => app.key(key),
+                Event::Mouse(mouse)
+                    if matches!(
+                        mouse.kind,
+                        MouseEventKind::Down(_)
+                            | MouseEventKind::ScrollDown
+                            | MouseEventKind::ScrollUp
+                    ) =>
+                {
+                    targets.mouse(app, mouse)
+                }
+                Event::Resize(..) => break,
+                Event::Paste(text) => {
+                    app.paste(&text);
+                    break;
+                }
+                _ => continue,
+            };
+            if quit {
+                return Ok(());
+            }
+            break;
         }
     }
-    Ok(())
 }
 
 #[cfg(test)]

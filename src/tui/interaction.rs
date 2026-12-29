@@ -2,7 +2,9 @@ use std::fs;
 use std::path::PathBuf;
 
 use ratatui::backend::TestBackend;
-use ratatui::crossterm::event::{KeyCode::*, KeyEvent, KeyEventKind, KeyModifiers};
+use ratatui::crossterm::event::{
+    KeyCode::*, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 use ratatui::Terminal;
 
 use super::app::{App, Notice};
@@ -10,8 +12,15 @@ use super::report::{Report, Source};
 use super::{view, Lang};
 
 fn screen(app: &App, width: u16, height: u16) -> String {
+    rendered(app, width, height).0
+}
+
+fn rendered(app: &App, width: u16, height: u16) -> (String, view::Targets) {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-    terminal.draw(|frame| view::render(frame, app)).unwrap();
+    let mut targets = view::Targets::default();
+    terminal
+        .draw(|frame| view::render(frame, app, &mut targets))
+        .unwrap();
     let buf = terminal.backend().buffer();
     let mut text = String::new();
     for y in 0..height {
@@ -23,11 +32,52 @@ fn screen(app: &App, width: u16, height: u16) -> String {
         }
         text.push('\n');
     }
-    text
+    (text, targets)
 }
 
 fn key(code: ratatui::crossterm::event::KeyCode) -> KeyEvent {
     KeyEvent::new(code, KeyModifiers::NONE)
+}
+
+fn click(app: &mut App, label: &str) {
+    use unicode_width::UnicodeWidthStr;
+    let (screen, targets) = rendered(app, 94, 27);
+    let (row, prefix) = screen
+        .lines()
+        .enumerate()
+        .find_map(|(row, line)| Some((row, line.split_once(label)?.0)))
+        .unwrap_or_else(|| panic!("Missing {label} in {screen}"));
+    let event = MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: prefix.width() as u16,
+        row: row as u16,
+        modifiers: KeyModifiers::NONE,
+    };
+    assert!(!targets.mouse(app, event));
+}
+
+#[test]
+fn clicks_follow_visible_labels_and_overlays_block_underlying_actions() {
+    let mut app = App::new(Lang::Zh, ".".into());
+    click(&mut app, "体验示例");
+    click(&mut app, "错误分类");
+    assert!(app.errors_tab);
+    click(&mut app, "连接");
+    assert_eq!(app.selected_metric(), 2);
+    click(&mut app, "相对变化");
+    assert!(app.detail);
+    click(&mut app, "移除");
+    assert!(app.baseline.is_some());
+    click(&mut app, "下一项");
+    assert_eq!(app.selected_metric(), 3);
+    click(&mut app, "Esc 返回");
+    assert!(!app.detail);
+    click(&mut app, "English");
+    assert_eq!(app.lang, Lang::En);
+    click(&mut app, "Clear");
+    assert!(app.baseline.is_none());
+    click(&mut app, "Add a baseline");
+    assert!(app.picker.unwrap().baseline);
 }
 
 #[test]
@@ -163,4 +213,121 @@ fn refuses_directories_and_escapes_control_characters_in_names() {
     let out = screen(&app, 80, 24);
     assert!(!out.contains(['\u{1b}', '\u{202e}']));
     assert!(out.contains("01.json"));
+}
+
+#[test]
+fn both_themes_keep_labels_and_controls_at_layout_breakpoints() {
+    for lang in [Lang::En, Lang::Zh] {
+        let mut app = App::new(lang, ".".into());
+        app.demo();
+        for (cols, rows) in [
+            (54, 17),
+            (55, 18),
+            (66, 19),
+            (70, 21),
+            (72, 22),
+            (75, 23),
+            (76, 24),
+            (80, 24),
+            (94, 27),
+            (100, 29),
+            (136, 36),
+            (210, 50),
+        ] {
+            for tab in ['1', '2'] {
+                app.key(key(Char(tab)));
+                let dark = screen(&app, cols, rows);
+                for label in [
+                    lang.t("概览", "Overview"),
+                    lang.t("错误分类", "Errors"),
+                    lang.t("退出", "Quit"),
+                    lang.t("示例 A", "Sample A"),
+                    lang.t("示例 B", "Sample B"),
+                    if tab == '1' {
+                        lang.t("已跳过", "Skipped")
+                    } else {
+                        lang.t("文件描述符", "File descriptor")
+                    },
+                ] {
+                    assert!(dark.contains(label), "{cols}×{rows} lost {label}\n{dark}");
+                }
+                app.key(key(Char('t')));
+                assert!(app.light);
+                let light = screen(&app, cols, rows);
+                assert_eq!(
+                    light
+                        .lines()
+                        .skip_while(|line| !line.contains("Rfuzz"))
+                        .skip(1)
+                        .collect::<Vec<_>>(),
+                    dark.lines()
+                        .skip_while(|line| !line.contains("Rfuzz"))
+                        .skip(1)
+                        .collect::<Vec<_>>()
+                );
+                app.key(key(Char('t')));
+            }
+        }
+    }
+}
+
+#[test]
+fn inspect_keeps_exact_signed_counts_and_each_tab_remembers_its_selection() {
+    let mut app = App::new(Lang::En, ".".into());
+    app.demo();
+    app.current.as_mut().unwrap().summary.errors = u64::MAX;
+    app.baseline.as_mut().unwrap().summary.errors = 0;
+    app.key(key(Enter));
+    let exact = screen(&app, 54, 17);
+    assert!(exact.contains("+18,446,744,073,709,551,615"));
+    app.key(key(Char('j')));
+    assert!(screen(&app, 54, 17).contains("Skipped"));
+    app.key(key(Char('?')));
+    assert!(app.help && app.detail);
+    app.key(key(Esc));
+    assert!(app.detail && !app.help);
+    app.key(key(Esc));
+    app.key(key(Tab));
+    app.key(key(End));
+    assert_eq!(app.selected_metric(), 7);
+    app.key(key(Tab));
+    assert_eq!(app.selected_metric(), 6);
+    app.key(key(Char('k')));
+    app.key(key(Char('s')));
+    app.key(key(Enter));
+    assert!(screen(&app, 54, 17).contains("-18,446,744,073,709,551,615"));
+}
+
+#[test]
+fn filtering_previews_only_the_selection_and_reserves_shortcuts_for_text() {
+    let dir = std::env::temp_dir().join(format!("rfuzz-filter-{}", rand::random::<u64>()));
+    fs::create_dir(&dir).unwrap();
+    let sample = dir.join("Qtl 中文.JSON");
+    let broken = dir.join("broken.json");
+    fs::write(&sample, r#"{"total":10,"completed":9,"requests":9,"matched":4,"filtered":4,"errors":1,"skipped":0}"#).unwrap();
+    fs::write(&broken, "{").unwrap();
+    let mut app = App::new(Lang::En, dir.clone());
+    app.key(key(Char('o')));
+    assert!(screen(&app, 80, 24).contains("Invalid JSON"));
+    app.key(key(Char('/')));
+    for ch in "qtl".chars() {
+        assert!(!app.key(key(Char(ch))));
+    }
+    assert!(!app.light && app.lang == Lang::En);
+    app.paste(" 中文");
+    assert!(screen(&app, 80, 24).contains("90.0%"));
+    app.paste("X");
+    assert!(screen(&app, 54, 17).contains("No matching files"));
+    assert!(app.picker.as_ref().unwrap().preview.is_none());
+    app.key(key(Backspace));
+    assert!(screen(&app, 54, 17).contains("90.0%"));
+    app.key(KeyEvent::new(Char('u'), KeyModifiers::CONTROL));
+    assert_eq!(app.picker.as_ref().unwrap().len(), 2);
+    app.key(key(Esc));
+    assert_eq!(app.picker.as_ref().unwrap().choice(), Some(sample.clone()));
+    app.key(key(Enter));
+    assert_eq!(app.current.unwrap().summary.total, 10);
+    fs::remove_file(sample).unwrap();
+    fs::remove_file(broken).unwrap();
+    fs::remove_dir(dir).unwrap();
 }

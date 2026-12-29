@@ -82,7 +82,7 @@ cargo install --path .
 
 ## Offline summary viewer
 
-Run `rfuzz` without arguments in an interactive terminal. Press **O** to choose a local summary or **D** to explore the example comparison. Press **L** to switch between English and Chinese. The initial language follows the system locale.
+Run `rfuzz` without arguments in an interactive terminal. Use the arrow keys or click a menu item. Press **D** to try the demo or **O** to open a local summary. The viewer starts in your system language. Press **L** to switch between English and Chinese or **T** to toggle the light and dark themes.
 
 ```bash
 rfuzz tui --demo
@@ -92,19 +92,26 @@ rfuzz tui current.json baseline.json
 
 ![Two example summaries in the English terminal viewer](docs/tui-en.png)
 
-The viewer reads aggregate counts from local Rfuzz summary JSON files up to 1 MiB. It opens no linked logs or captures, sends no requests and never starts a job. JSONL and CSV files are separate output formats. The original CLI still handles existing arguments and non-interactive invocations. An explicit `rfuzz tui` requires a terminal for both input and output.
+[Home screen](docs/tui-home-en.png) · [Error categories in the light theme](docs/tui-light-en.png)
+
+**A is the current summary and B is the baseline.** In the demo, the error count fell from 20 to 8. The table shows the difference (`−12`) and the detail panel shows the relative change (`−60.0%`). The bars below show each category’s share of requests. If the baseline is zero, the relative change appears as `—`.
+
+Press **O**, then **/** to filter by name. Move through the list to preview files. Press **Enter** or click the preview to open the selection. Press **C** to add a baseline. Scroll to move between metrics and click the selected row or the detail panel to see exact counts.
 
 | Key | Action |
 | --- | --- |
-| **O** | Open a summary and clear the previous comparison. |
-| **↑ ↓** / **Enter** / **←** | Select an item, open it or go up one folder. |
-| **P** | Type or paste a path in the file picker. Use **Ctrl+U** to clear it and **F2** to switch languages while typing. |
-| **C** / **S** / **X** | Choose a baseline, swap the two summaries or remove the baseline. Change is the current value minus the baseline. |
-| **Tab** / **1** / **2** | Switch between the overview and error categories. A dash means the value is unavailable. |
+| **↑ ↓** or **j k** | Move through menus, files or metrics. |
+| **Enter** / **←** | Open a selection or inspect a metric. In the file picker, **←** goes up one folder. |
+| **O** / **C** | Open a new summary or add a baseline to the current one. |
+| **/** / **P** | Filter names or type a path in the file picker. While typing, use **Ctrl+U** to clear the input and **F2** to switch languages. |
+| **S** / **X** | Swap A and B or remove the baseline. |
+| **Tab** / **1** / **2** | Switch between the overview and error categories. |
 | **R** | Reload the folder or the open summaries. A failed reload keeps the previous data. |
 | **?** / **Esc** / **Q** | Show help, go back or quit. **Ctrl+C** also exits during text entry. |
 
-Use a UTF-8 terminal at least 54 columns wide and 17 rows tall. At 80×24 the viewer also shows percentage bars.
+Use a UTF-8 terminal, ideally 80×24 or larger. The minimum size is 54×17. Narrow layouts hide some charts, but **Enter** still opens the details. Set `NO_COLOR=1` for patterned bars in monochrome terminals.
+
+The viewer reads aggregate counts from local Rfuzz summary JSON files up to 1 MiB. It opens no linked logs or captures, sends no requests and never starts a job. JSONL and CSV files are separate output formats. The original CLI still handles existing arguments and non-interactive invocations. An explicit `rfuzz tui` requires a terminal for both input and output.
 
 ---
 
