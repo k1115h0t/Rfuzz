@@ -7,6 +7,7 @@ pub const DEFAULT_BODY_PREVIEW_BYTES: usize = 4096;
 #[command(
     name = "rfuzz",
     version,
+    before_help = "rfuzz tui [ARGS]   打开多任务交互式工作台 / Open the multi-task interactive TUI",
     about = "Rust Web Fuzzer，仅用于授权测试 / Rust web fuzzer for authorized testing",
     after_help = "示例 / Examples:
   基础目录扫描 / Basic directory fuzzing:
@@ -500,7 +501,7 @@ pub fn parse() -> Cli {
     Cli::parse_from(normalize_ffuf_style_args(std::env::args()))
 }
 
-fn normalize_ffuf_style_args<I>(args: I) -> Vec<String>
+pub(crate) fn normalize_ffuf_style_args<I>(args: I) -> Vec<String>
 where
     I: IntoIterator<Item = String>,
 {
@@ -542,6 +543,8 @@ where
         "-fl",
         "-mr",
         "-fr",
+        "-mhr",
+        "-fhr",
         "-mt",
         "-ft",
         "-mmode",

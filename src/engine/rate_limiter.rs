@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -7,25 +8,46 @@ use tokio::sync::Mutex;
 
 #[derive(Debug, Clone)]
 pub struct RateLimiter {
-    interval: Option<Duration>,
+    interval_ns: Arc<AtomicU64>,
     next_allowed: Arc<Mutex<Instant>>,
 }
 
 impl RateLimiter {
     pub fn new(rate_per_sec: Option<u64>) -> Self {
-        let interval = rate_per_sec
-            .filter(|rate| *rate > 0)
-            .map(|rate| Duration::from_secs_f64(1.0 / rate as f64));
+        let interval_ns = Self::rate_to_ns(rate_per_sec);
         Self {
-            interval,
+            interval_ns: Arc::new(AtomicU64::new(interval_ns)),
             next_allowed: Arc::new(Mutex::new(Instant::now())),
         }
     }
 
+    fn rate_to_ns(rate_per_sec: Option<u64>) -> u64 {
+        rate_per_sec
+            .filter(|rate| *rate > 0)
+            .map(|rate| (1_000_000_000u64 / rate).max(1))
+            .unwrap_or(0)
+    }
+
+    pub fn set_rate(&self, rate_per_sec: Option<u64>) {
+        self.interval_ns
+            .store(Self::rate_to_ns(rate_per_sec), Ordering::Relaxed);
+    }
+
+    pub fn rate(&self) -> Option<u64> {
+        let ns = self.interval_ns.load(Ordering::Relaxed);
+        if ns == 0 {
+            None
+        } else {
+            Some((1_000_000_000u64 / ns).max(1))
+        }
+    }
+
     pub async fn wait(&self) {
-        let Some(interval) = self.interval else {
+        let ns = self.interval_ns.load(Ordering::Relaxed);
+        if ns == 0 {
             return;
-        };
+        }
+        let interval = Duration::from_nanos(ns);
 
         let mut next_allowed = self.next_allowed.lock().await;
         let now = Instant::now();

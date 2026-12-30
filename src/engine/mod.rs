@@ -1,6 +1,7 @@
 pub mod precheck;
 pub mod progress;
 pub mod rate_limiter;
+pub mod run_api;
 pub mod scheduler;
 pub mod worker;
 

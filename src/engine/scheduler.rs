@@ -1,10 +1,10 @@
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::fs::File;
-use std::io::BufWriter;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::Instant;
 
 use anyhow::{anyhow, Result};
-use serde::Serialize;
 use tokio::sync::Mutex;
 use tokio::task::JoinSet;
 
@@ -12,6 +12,10 @@ use crate::config::{Config, FuzzMode, ResponseBodyConfig, ScheduleMode};
 use crate::engine::precheck::{self, PrecheckSkipper};
 use crate::engine::progress::{ErrorKind, ProgressReporter};
 use crate::engine::rate_limiter::RateLimiter;
+use crate::engine::run_api::{
+    EngineEvent, ErrorEvent, EventSink, HitEvent, LogLevel, Plan, PlanHosts, PlanWordlist,
+    RunControl, RunHooks, RunPhase, RunSummary,
+};
 use crate::engine::worker;
 use crate::http::client;
 use crate::http::client::build_client;
@@ -22,20 +26,99 @@ use crate::input::modes::{
 };
 use crate::input::wordlist::{load_wordlists, WordlistData, WordlistLoadOptions, WordlistSource};
 use crate::output::{
-    build_writer, error_log::build_error_logger, error_log::ErrorLogger, raw::save_raw_exchange,
-    OutputRecord, RawExchange,
+    build_quiet_writer, build_writer, error_log::build_error_logger, error_log::ErrorLogger,
+    raw::save_raw_exchange, OutputRecord, RawExchange,
 };
 
 const CASE_QUEUE_MULTIPLIER: usize = 20;
 const CASE_QUEUE_MAX: usize = 8192;
 
+#[derive(Clone)]
+struct RunCtx {
+    control: RunControl,
+    global_limiter: Option<RateLimiter>,
+    sink: Option<Arc<dyn EventSink>>,
+    quiet: bool,
+    seq: Arc<AtomicU64>,
+    started: Instant,
+}
+
+impl RunCtx {
+    fn cli(config: &Config) -> Self {
+        Self {
+            control: RunControl::inert(config.execution.concurrency, config.execution.rate_per_sec),
+            global_limiter: None,
+            sink: None,
+            quiet: false,
+            seq: Arc::new(AtomicU64::new(0)),
+            started: Instant::now(),
+        }
+    }
+
+    fn from_hooks(hooks: &RunHooks) -> Self {
+        Self {
+            control: hooks.control.clone(),
+            global_limiter: hooks.global_limiter.clone(),
+            sink: Some(hooks.sink.clone()),
+            quiet: hooks.quiet,
+            seq: Arc::new(AtomicU64::new(0)),
+            started: Instant::now(),
+        }
+    }
+
+    fn phase(&self, phase: RunPhase) {
+        if let Some(sink) = &self.sink {
+            sink.send(EngineEvent::Phase(phase));
+        }
+    }
+
+    fn log(&self, level: LogLevel, message: impl Into<String>) {
+        let message = message.into();
+        if let Some(sink) = &self.sink {
+            sink.send(EngineEvent::Log { level, message });
+        } else if !self.quiet {
+            match level {
+                LogLevel::Warn => tracing::warn!("{message}"),
+                LogLevel::Error | LogLevel::Info => eprintln!("{message}"),
+            }
+        }
+    }
+}
+
 pub async fn run(config: Config) -> Result<()> {
+    run_internal(config, None).await.map(|_| ())
+}
+
+pub async fn run_with(config: Config, hooks: RunHooks) -> Result<RunSummary> {
+    match run_internal(config, Some(hooks.clone())).await {
+        Ok(summary) => Ok(summary),
+        Err(error) => {
+            hooks
+                .sink
+                .send(EngineEvent::Phase(RunPhase::Failed(error.to_string())));
+            hooks.sink.send(EngineEvent::Log {
+                level: LogLevel::Error,
+                message: format!("{error:#}"),
+            });
+            Err(error)
+        }
+    }
+}
+
+async fn run_internal(config: Config, hooks: Option<RunHooks>) -> Result<RunSummary> {
+    let ctx = hooks
+        .as_ref()
+        .map(RunCtx::from_hooks)
+        .unwrap_or_else(|| RunCtx::cli(&config));
+
     if config.future.auto_calibration.enabled {
-        tracing::warn!(
-            "auto-calibration flags are reserved for v0.2 and are not implemented in v0.1"
+        ctx.log(
+            LogLevel::Warn,
+            "auto-calibration flags are reserved for v0.2 and are not implemented in v0.1",
         );
     }
 
+    ctx.phase(RunPhase::LoadingWordlists);
     let mut wordlists = load_wordlists(
         &config.input.wordlists,
         &WordlistLoadOptions {
@@ -45,9 +128,23 @@ pub async fn run(config: Config) -> Result<()> {
     )?;
     if config.execution.plan_only() {
         let plan_wordlists = wordlists.clone();
-        let cases = build_input_cases(&config, wordlists)?;
-        print_execution_plan(&config, &plan_wordlists, cases)?;
-        return Ok(());
+        let cases = build_input_cases_with_ctx(&config, wordlists, Some(&ctx))?;
+        let plan = build_plan_from_parts(&config, &plan_wordlists, cases)?;
+        if let Some(sink) = &ctx.sink {
+            sink.send(EngineEvent::Plan(Box::new(plan.clone())));
+        }
+        if !ctx.quiet {
+            print_plan(&plan);
+        }
+        return Ok(empty_summary(&config, false));
+    }
+
+    if let Some(sink) = &ctx.sink {
+        if let Ok(cases_preview) = build_input_cases_with_ctx(&config, wordlists.clone(), Some(&ctx)) {
+            if let Ok(plan) = build_plan_from_parts(&config, &wordlists, cases_preview) {
+                sink.send(EngineEvent::Plan(Box::new(plan)));
+            }
+        }
     }
 
     let client = build_client(&config.request)?;
@@ -58,9 +155,20 @@ pub async fn run(config: Config) -> Result<()> {
     } else {
         client.clone()
     };
-    let limiter = RateLimiter::new(config.execution.rate_per_sec);
-    let precheck_skipper =
-        precheck::run(&config, &wordlists, precheck_client, limiter.clone()).await?;
+    let limiter = ctx.control.limiter();
+    if config.precheck.enabled {
+        ctx.phase(RunPhase::Prechecking);
+    }
+    let precheck_skipper = precheck::run_with_hooks(
+        &config,
+        &wordlists,
+        precheck_client,
+        limiter.clone(),
+        Some(&ctx.control),
+        ctx.sink.as_ref(),
+        ctx.quiet,
+    )
+    .await?;
     let precheck_skipped =
         fast_filter_precheck_failures(&config, &mut wordlists, precheck_skipper.as_deref());
     let precheck_skipper = if precheck_skipped > 0 {
@@ -69,7 +177,7 @@ pub async fn run(config: Config) -> Result<()> {
         precheck_skipper
     };
 
-    let cases = build_input_cases(&config, wordlists)?;
+    let cases = build_input_cases_with_ctx(&config, wordlists, Some(&ctx))?;
 
     let total_cases = cases.total().saturating_add(precheck_skipped);
     if total_cases == 0 {
@@ -84,11 +192,17 @@ pub async fn run(config: Config) -> Result<()> {
     } else {
         None
     };
-    let progress = ProgressReporter::new(total_cases, config.output.progress);
-    let writer = Arc::new(Mutex::new(build_writer(
-        &config.output,
-        Some(progress.line_writer()),
-    )?));
+    let progress = if let Some(h) = &hooks {
+        h.progress.set_total(total_cases);
+        h.progress.clone()
+    } else {
+        ProgressReporter::new(total_cases, config.output.progress)
+    };
+    let writer = Arc::new(Mutex::new(if ctx.quiet {
+        build_quiet_writer(&config.output)?
+    } else {
+        build_writer(&config.output, Some(progress.line_writer()))?
+    }));
     let error_logger = Arc::new(Mutex::new(build_error_logger(
         config.output.error_log.as_deref(),
     )?));
@@ -96,14 +210,16 @@ pub async fn run(config: Config) -> Result<()> {
     if precheck_skipped > 0 {
         progress.record_skipped_by(precheck_skipped);
     }
-    if cases.is_empty() {
+    if cases.is_empty() || ctx.control.stop_requested() {
         progress.finish();
         flush_writer(writer).await?;
         flush_error_logger(error_logger).await?;
-        emit_summary(&config, &progress)?;
-        return Ok(());
+        let summary = emit_summary(&config, &progress, &ctx)?;
+        ctx.phase(RunPhase::Finished);
+        return Ok(summary);
     }
 
+    ctx.phase(RunPhase::Running);
     if config.future.stop.stop_on_match.is_some() && !config.future.stop.stop_scope.is_empty() {
         let result = if cases.scope_is_prefix(&config.future.stop.stop_scope) {
             run_with_scoped_stop(
@@ -117,6 +233,7 @@ pub async fn run(config: Config) -> Result<()> {
                 matcher,
                 progress.clone(),
                 precheck_skipper.clone(),
+                ctx.clone(),
             )
             .await
         } else {
@@ -131,17 +248,20 @@ pub async fn run(config: Config) -> Result<()> {
                 matcher,
                 progress.clone(),
                 precheck_skipper.clone(),
+                ctx.clone(),
             )
             .await
         };
         progress.finish();
         let writer_flush_result = flush_writer(writer).await;
         let flush_result = flush_error_logger(error_logger).await;
-        let summary_result = emit_summary(&config, &progress);
-        return result
-            .and(writer_flush_result)
-            .and(flush_result)
-            .and(summary_result);
+        let summary_result = emit_summary(&config, &progress, &ctx);
+        result?;
+        writer_flush_result?;
+        flush_result?;
+        let summary = summary_result?;
+        ctx.phase(RunPhase::Finished);
+        return Ok(summary);
     }
 
     run_with_case_queue(
@@ -155,19 +275,55 @@ pub async fn run(config: Config) -> Result<()> {
         matcher,
         progress.clone(),
         precheck_skipper.clone(),
+        ctx.clone(),
     )
     .await?;
     progress.finish();
     flush_writer(writer).await?;
     flush_error_logger(error_logger).await?;
-    emit_summary(&config, &progress)?;
-    Ok(())
+    let summary = emit_summary(&config, &progress, &ctx)?;
+    ctx.phase(RunPhase::Finished);
+    Ok(summary)
+}
+
+fn empty_summary(config: &Config, stopped_by_user: bool) -> RunSummary {
+    RunSummary {
+        total: 0,
+        completed: 0,
+        requests: 0,
+        matched: 0,
+        filtered: 0,
+        errors: 0,
+        skipped: 0,
+        error_counts: Default::default(),
+        top_signatures: Vec::new(),
+        output: config.output.path.clone(),
+        raw_output_directory: config.output.output_directory.clone(),
+        error_log: config.output.error_log.clone(),
+        stop_on_match_triggered: false,
+        stopped_by_user,
+    }
 }
 
 fn build_input_cases(config: &Config, wordlists: Vec<WordlistData>) -> Result<InputCases> {
+    build_input_cases_with_ctx(config, wordlists, None)
+}
+
+fn build_input_cases_with_ctx(
+    config: &Config,
+    wordlists: Vec<WordlistData>,
+    ctx: Option<&RunCtx>,
+) -> Result<InputCases> {
     Ok(match config.input.mode {
         FuzzMode::Sniper => {
-            tracing::warn!("sniper mode is reserved; using pitchfork behavior for v0.1");
+            if let Some(ctx) = ctx {
+                ctx.log(
+                    LogLevel::Warn,
+                    "sniper mode is reserved; using pitchfork behavior for v0.1",
+                );
+            } else {
+                tracing::warn!("sniper mode is reserved; using pitchfork behavior for v0.1");
+            }
             pitchfork(wordlists, config.input.budget_requests)
         }
         FuzzMode::Pitchfork => pitchfork(wordlists, config.input.budget_requests),
@@ -206,94 +362,181 @@ fn build_input_cases(config: &Config, wordlists: Vec<WordlistData>) -> Result<In
     })
 }
 
-fn print_execution_plan(
+pub fn build_plan(config: &Config) -> Result<Plan> {
+    let wordlists = load_wordlists(
+        &config.input.wordlists,
+        &WordlistLoadOptions {
+            ignore_comments: config.input.ignore_wordlist_comments,
+            extensions: config.input.extensions.clone(),
+        },
+    )?;
+    let plan_wordlists = wordlists.clone();
+    let ctx = RunCtx {
+        quiet: true,
+        ..RunCtx::cli(config)
+    };
+    let cases = build_input_cases_with_ctx(config, wordlists, Some(&ctx))?;
+    build_plan_from_parts(config, &plan_wordlists, cases)
+}
+
+fn build_plan_from_parts(
     config: &Config,
     wordlists: &[WordlistData],
     mut cases: InputCases,
-) -> Result<()> {
+) -> Result<Plan> {
     let total = cases.total();
     if total == 0 {
         return Err(anyhow!("no input cases generated"));
     }
 
-    let placeholders = request_placeholders(config);
+    let placeholders: Vec<String> = request_placeholders(config).into_iter().collect();
+    let plan_wordlists: Vec<PlanWordlist> = wordlists
+        .iter()
+        .enumerate()
+        .map(|(index, data)| {
+            let source = config
+                .input
+                .wordlists
+                .get(index)
+                .map(|spec| wordlist_source_label(&spec.source))
+                .unwrap_or_else(|| "?".to_string());
+            PlanWordlist {
+                keyword: data.keyword.clone(),
+                count: data.values.len(),
+                source,
+            }
+        })
+        .collect();
+
+    let first_request = if let Some(input) = cases.next() {
+        let render_values = config.input.encoders.apply_to_map(&input.values);
+        let rendered = RenderedRequest::from_config(&config.request, &render_values)?;
+        Some(rendered.raw().trim_end().to_string())
+    } else {
+        None
+    };
+
+    let hosts = extract_plan_hosts(config, wordlists, first_request.as_deref());
+    let mut warnings = Vec::new();
+    if config.matcher.uses_response_body() && config.request.response_body.ignore {
+        warnings.push(
+            "matcher/filter needs response body but -ignore-body is enabled.".to_string(),
+        );
+    }
+
+    Ok(Plan {
+        mode: mode_label(config.input.mode),
+        schedule: schedule_label(config.execution.schedule.mode),
+        total,
+        concurrency: config.execution.concurrency,
+        rate: config.execution.rate_per_sec,
+        timeout_secs: config.request.timeout.as_secs(),
+        precheck: config.precheck.enabled,
+        output: config.output.path.clone(),
+        summary_json: config.output.summary_json.clone(),
+        body_ignore: config.request.response_body.ignore,
+        body_max_bytes: config.request.response_body.max_bytes,
+        body_preview_bytes: config.request.response_body.preview_bytes,
+        placeholders,
+        wordlists: plan_wordlists,
+        hosts,
+        first_request,
+        raw_request_note: config.request.raw_request.is_some(),
+        warnings,
+    })
+}
+
+fn extract_plan_hosts(
+    config: &Config,
+    wordlists: &[WordlistData],
+    first_request: Option<&str>,
+) -> PlanHosts {
+    if let Some(key) = config
+        .execution
+        .schedule
+        .target_key
+        .as_deref()
+        .or(config.precheck.key.as_deref())
+    {
+        if let Some(wl) = wordlists.iter().find(|w| w.keyword == key) {
+            let sample = wl.values.iter().take(5).cloned().collect();
+            return PlanHosts::Dynamic {
+                keyword: key.to_string(),
+                count: wl.values.len(),
+                sample,
+            };
+        }
+    }
+    if let Some(raw) = first_request {
+        for line in raw.lines().skip(1) {
+            if line.is_empty() {
+                break;
+            }
+            if let Some((k, v)) = line.split_once(':') {
+                if k.eq_ignore_ascii_case("host") {
+                    let host = v.trim();
+                    if !host.is_empty() {
+                        return PlanHosts::Fixed(vec![host.to_string()]);
+                    }
+                }
+            }
+        }
+    }
+    PlanHosts::Unknown
+}
+
+fn print_plan(plan: &Plan) {
     eprintln!("Rfuzz dry run / 执行计划");
-    eprintln!("  mode / 模式: {}", mode_label(config.input.mode));
-    eprintln!(
-        "  schedule / 调度: {}",
-        schedule_label(config.execution.schedule.mode)
-    );
-    eprintln!("  estimated requests / 预计请求数: {}", total);
-    eprintln!("  concurrency / 并发: {}", config.execution.concurrency);
+    eprintln!("  mode / 模式: {}", plan.mode);
+    eprintln!("  schedule / 调度: {}", plan.schedule);
+    eprintln!("  estimated requests / 预计请求数: {}", plan.total);
+    eprintln!("  concurrency / 并发: {}", plan.concurrency);
     eprintln!(
         "  rate limit / 限速: {}",
-        config
-            .execution
-            .rate_per_sec
+        plan.rate
             .map(|rate| format!("{rate}/s"))
             .unwrap_or_else(|| "unlimited / 不限".to_string())
     );
-    eprintln!("  timeout / 超时: {}s", config.request.timeout.as_secs());
+    eprintln!("  timeout / 超时: {}s", plan.timeout_secs);
     eprintln!(
         "  precheck / 预检查: {}",
-        if config.precheck.enabled { "on" } else { "off" }
+        if plan.precheck { "on" } else { "off" }
     );
     eprintln!(
         "  output / 输出: {}",
-        config.output.path.as_deref().unwrap_or("stdout / 标准输出")
+        plan.output.as_deref().unwrap_or("stdout / 标准输出")
     );
-    if let Some(path) = &config.output.summary_json {
+    if let Some(path) = &plan.summary_json {
         eprintln!("  summary-json / 摘要 JSON: {path}");
     }
     eprintln!(
         "  response body / 响应 body: ignore={}, max={} bytes, preview={} bytes",
-        config.request.response_body.ignore,
-        config.request.response_body.max_bytes,
-        config.request.response_body.preview_bytes
+        plan.body_ignore, plan.body_max_bytes, plan.body_preview_bytes
     );
     eprintln!(
         "  placeholders / 占位符: {}",
-        if placeholders.is_empty() {
+        if plan.placeholders.is_empty() {
             "-".to_string()
         } else {
-            placeholders.into_iter().collect::<Vec<_>>().join(",")
+            plan.placeholders.join(",")
         }
     );
     eprintln!("  wordlists / 字典:");
-    for (index, data) in wordlists.iter().enumerate() {
-        let source = config
-            .input
-            .wordlists
-            .get(index)
-            .map(|spec| wordlist_source_label(&spec.source))
-            .unwrap_or_else(|| "?".to_string());
-        eprintln!(
-            "    - {}: {} values from {}",
-            data.keyword,
-            data.values.len(),
-            source
-        );
+    for wl in &plan.wordlists {
+        eprintln!("    - {}: {} values from {}", wl.keyword, wl.count, wl.source);
     }
-
-    if let Some(input) = cases.next() {
-        let render_values = config.input.encoders.apply_to_map(&input.values);
-        let rendered = RenderedRequest::from_config(&config.request, &render_values)?;
+    if let Some(raw) = &plan.first_request {
         eprintln!("  first request / 首个最终请求:");
-        let raw = rendered.raw();
-        eprintln!("{}", raw.trim_end());
+        eprintln!("{raw}");
     }
-
-    if config.request.raw_request.is_some() {
+    if plan.raw_request_note {
         eprintln!(
             "  note / 提示: raw request Content-Length will be recalculated after rendering."
         );
     }
-    if config.matcher.uses_response_body() && config.request.response_body.ignore {
-        eprintln!(
-            "  warning / 警告: matcher/filter needs response body but -ignore-body is enabled."
-        );
+    for warning in &plan.warnings {
+        eprintln!("  warning / 警告: {warning}");
     }
-    Ok(())
 }
 
 fn request_placeholders(config: &Config) -> BTreeSet<String> {
@@ -320,6 +563,7 @@ fn wordlist_source_label(source: &WordlistSource) -> String {
     match source {
         WordlistSource::Path(path) => path.clone(),
         WordlistSource::Stdin => "stdin".to_string(),
+        WordlistSource::Inline(lines) => format!("inline ({} lines)", lines.len()),
     }
 }
 
@@ -338,24 +582,11 @@ fn schedule_label(mode: ScheduleMode) -> &'static str {
     }
 }
 
-#[derive(Debug, Serialize)]
-struct RunSummary {
-    total: usize,
-    completed: usize,
-    requests: usize,
-    matched: usize,
-    filtered: usize,
-    errors: usize,
-    skipped: usize,
-    error_counts: crate::engine::progress::ErrorCounts,
-    top_signatures: Vec<crate::engine::progress::ResponseSignatureCount>,
-    output: Option<String>,
-    raw_output_directory: Option<String>,
-    error_log: Option<String>,
-    stop_on_match_triggered: bool,
-}
-
-fn emit_summary(config: &Config, progress: &ProgressReporter) -> Result<()> {
+fn emit_summary(
+    config: &Config,
+    progress: &ProgressReporter,
+    ctx: &RunCtx,
+) -> Result<RunSummary> {
     let snapshot = progress.snapshot();
     let filtered = snapshot
         .requests
@@ -374,43 +605,63 @@ fn emit_summary(config: &Config, progress: &ProgressReporter) -> Result<()> {
         raw_output_directory: config.output.output_directory.clone(),
         error_log: config.output.error_log.clone(),
         stop_on_match_triggered: snapshot.stop_on_match_triggered,
+        stopped_by_user: ctx.control.stop_requested(),
     };
 
-    eprintln!("Rfuzz summary / 任务摘要");
-    eprintln!(
-        "  total={} matched={} filtered={} errors={} skipped={}",
-        summary.total, summary.matched, summary.filtered, summary.errors, summary.skipped
-    );
-    eprintln!(
-        "  error categories / 错误分类: {}",
-        format_error_counts(summary.error_counts)
-    );
-    eprintln!(
-        "  top response signatures / 高频响应签名: {}",
-        format_top_signatures(&summary.top_signatures)
-    );
-    eprintln!(
-        "  output / 输出文件: {}",
-        summary.output.as_deref().unwrap_or("stdout / 标准输出")
-    );
-    if let Some(path) = &summary.raw_output_directory {
-        eprintln!("  raw output / 原文输出目录: {path}");
-    }
-    if let Some(path) = &summary.error_log {
-        eprintln!("  error log / 错误日志: {path}");
-    }
-    eprintln!(
-        "  stop-on-match triggered / 命中停止触发: {}",
-        summary.stop_on_match_triggered
-    );
-
     if let Some(path) = &config.output.summary_json {
-        let writer = BufWriter::new(File::create(path)?);
-        serde_json::to_writer_pretty(writer, &summary)?;
-        eprintln!("  summary json / 摘要 JSON: {path}");
+        crate::output::write_summary_json(File::create(path)?, &summary)?;
     }
 
-    Ok(())
+    if !ctx.quiet {
+        eprintln!("Rfuzz summary / 任务摘要");
+        eprintln!(
+            "  total={} matched={} filtered={} errors={} skipped={}",
+            summary.total, summary.matched, summary.filtered, summary.errors, summary.skipped
+        );
+        eprintln!(
+            "  error categories / 错误分类: {}",
+            format_error_counts(summary.error_counts)
+        );
+        eprintln!(
+            "  top response signatures / 高频响应签名: {}",
+            format_top_signatures(&summary.top_signatures)
+        );
+        eprintln!(
+            "  output / 输出文件: {}",
+            summary.output.as_deref().unwrap_or("stdout / 标准输出")
+        );
+        if let Some(path) = &summary.raw_output_directory {
+            eprintln!("  raw output / 原文输出目录: {path}");
+        }
+        if let Some(path) = &summary.error_log {
+            eprintln!("  error log / 错误日志: {path}");
+        }
+        eprintln!(
+            "  stop-on-match triggered / 命中停止触发: {}",
+            summary.stop_on_match_triggered
+        );
+        if let Some(path) = &config.output.summary_json {
+            eprintln!("  summary json / 摘要 JSON: {path}");
+        }
+    }
+
+    if let Some(sink) = &ctx.sink {
+        sink.send(EngineEvent::Log {
+            level: LogLevel::Info,
+            message: format!(
+                "summary: total={} matched={} filtered={} errors={} skipped={} err=[{}]",
+                summary.total,
+                summary.matched,
+                summary.filtered,
+                summary.errors,
+                summary.skipped,
+                format_error_counts(summary.error_counts),
+            ),
+        });
+        sink.send(EngineEvent::Finished(Box::new(summary.clone())));
+    }
+
+    Ok(summary)
 }
 
 fn format_error_counts(counts: crate::engine::progress::ErrorCounts) -> String {
@@ -533,10 +784,11 @@ async fn run_with_case_queue(
     matcher: Arc<crate::matcher::legacy::MatcherConfig>,
     progress: ProgressReporter,
     precheck_skipper: Option<Arc<PrecheckSkipper>>,
+    ctx: RunCtx,
 ) -> Result<()> {
     let request_config = Arc::new(config.request.clone());
     let encoders = Arc::new(config.input.encoders.clone());
-    let queue_capacity = case_queue_capacity(config.execution.concurrency);
+    let queue_capacity = case_queue_capacity(ctx.control.concurrency());
     let mut case_queue = VecDeque::with_capacity(queue_capacity);
     let mut join_set = JoinSet::new();
 
@@ -547,7 +799,12 @@ async fn run_with_case_queue(
         &mut case_queue,
         queue_capacity,
     );
-    while join_set.len() < config.execution.concurrency {
+    while join_set.len() < ctx.control.concurrency() {
+        ctx.control.wait_if_paused().await;
+        if ctx.control.stop_requested() {
+            ctx.phase(RunPhase::Stopping);
+            break;
+        }
         let Some(input) = case_queue.pop_front() else {
             break;
         };
@@ -566,19 +823,29 @@ async fn run_with_case_queue(
             config.output.output_directory.clone(),
             progress.clone(),
             None,
+            ctx.clone(),
         );
     }
 
     while let Some(result) = join_set.join_next().await {
         result??;
+        if ctx.control.stop_requested() {
+            continue;
+        }
+        let cap = case_queue_capacity(ctx.control.concurrency());
         fill_case_queue(
             &mut cases,
             precheck_skipper.clone(),
             &progress,
             &mut case_queue,
-            queue_capacity,
+            cap,
         );
-        while join_set.len() < config.execution.concurrency {
+        while join_set.len() < ctx.control.concurrency() {
+            ctx.control.wait_if_paused().await;
+            if ctx.control.stop_requested() {
+                ctx.phase(RunPhase::Stopping);
+                break;
+            }
             let Some(input) = case_queue.pop_front() else {
                 break;
             };
@@ -597,6 +864,7 @@ async fn run_with_case_queue(
                 config.output.output_directory.clone(),
                 progress.clone(),
                 None,
+                ctx.clone(),
             );
         }
     }
@@ -628,6 +896,7 @@ async fn run_with_order_batches(
         )))
     });
 
+    let ctx = RunCtx::cli(&config);
     while let Some(mut batch_cases) = cases.next_scope(&batch_scope) {
         let mut join_set = JoinSet::new();
         while join_set.len() < config.execution.concurrency {
@@ -656,6 +925,7 @@ async fn run_with_order_batches(
                 config.output.output_directory.clone(),
                 progress.clone(),
                 scope_stop.clone(),
+                ctx.clone(),
             );
         }
 
@@ -684,6 +954,7 @@ async fn run_with_order_batches(
                     config.output.output_directory.clone(),
                     progress.clone(),
                     scope_stop.clone(),
+                    ctx.clone(),
                 );
             }
         }
@@ -719,6 +990,7 @@ async fn next_unstopped_scope_case(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
 fn spawn_case(
     join_set: &mut JoinSet<Result<()>>,
     input: InputCase,
@@ -734,13 +1006,16 @@ fn spawn_case(
     output_directory: Option<String>,
     progress: ProgressReporter,
     scope_stop: Option<Arc<Mutex<ScopeStopTracker>>>,
+    ctx: RunCtx,
 ) {
     join_set.spawn(async move {
         let response_need = matcher.response_need();
-        match worker::execute_case(
+        let display_copy = input.display.clone();
+        match worker::execute_case_with_global(
             client,
             request_config,
             limiter,
+            ctx.global_limiter.clone(),
             delay,
             encoders,
             response_need,
@@ -754,12 +1029,13 @@ fn spawn_case(
                 } else {
                     None
                 };
-                match handle_match_result(
+                match handle_match_result_with_ctx(
                     result,
                     matcher.as_ref(),
                     writer,
                     replay_client,
                     output_directory,
+                    Some(&ctx),
                 )
                 .await
                 {
@@ -770,7 +1046,7 @@ fn spawn_case(
                                 scope_stop.lock().await.record_match_key(key);
                             }
                         }
-                        progress.record_response_signature(matched, &signature);
+                        progress.record_response_with_example(matched, &signature, &display_copy);
                     }
                     Err(error) => {
                         progress.record_error(ErrorKind::Other, 0);
@@ -783,6 +1059,15 @@ fn spawn_case(
                 let kind = worker::classify_error(&error.error);
                 let elapsed_ms = error.elapsed_ms;
                 write_worker_error_log(error_logger, &error).await?;
+                if let Some(sink) = &ctx.sink {
+                    sink.send(EngineEvent::Error(Box::new(ErrorEvent {
+                        kind,
+                        url: error.url.clone(),
+                        input: error.input.values.clone(),
+                        message: format!("{:#}", error.error),
+                        at: ctx.started.elapsed(),
+                    })));
+                }
                 progress.record_error(kind, elapsed_ms);
                 Ok(())
             }
@@ -802,6 +1087,7 @@ async fn run_with_global_scoped_stop(
     matcher: Arc<crate::matcher::legacy::MatcherConfig>,
     progress: ProgressReporter,
     precheck_skipper: Option<Arc<PrecheckSkipper>>,
+    ctx: RunCtx,
 ) -> Result<()> {
     let request_config = Arc::new(config.request.clone());
     let encoders = Arc::new(config.input.encoders.clone());
@@ -811,7 +1097,12 @@ async fn run_with_global_scoped_stop(
         max_hits,
     )));
     let mut join_set = JoinSet::new();
-    while join_set.len() < config.execution.concurrency {
+    while join_set.len() < ctx.control.concurrency() {
+        ctx.control.wait_if_paused().await;
+        if ctx.control.stop_requested() {
+            ctx.phase(RunPhase::Stopping);
+            break;
+        }
         let Some(input) = next_unstopped_case(
             &mut cases,
             scope_stop.clone(),
@@ -837,19 +1128,31 @@ async fn run_with_global_scoped_stop(
             config.output.output_directory.clone(),
             progress.clone(),
             Some(scope_stop.clone()),
+            ctx.clone(),
         );
     }
 
     while let Some(result) = join_set.join_next().await {
         result??;
-        if let Some(input) = next_unstopped_case(
-            &mut cases,
-            scope_stop.clone(),
-            precheck_skipper.clone(),
-            &progress,
-        )
-        .await
-        {
+        if ctx.control.stop_requested() {
+            continue;
+        }
+        while join_set.len() < ctx.control.concurrency() {
+            ctx.control.wait_if_paused().await;
+            if ctx.control.stop_requested() {
+                ctx.phase(RunPhase::Stopping);
+                break;
+            }
+            let Some(input) = next_unstopped_case(
+                &mut cases,
+                scope_stop.clone(),
+                precheck_skipper.clone(),
+                &progress,
+            )
+            .await
+            else {
+                break;
+            };
             spawn_case(
                 &mut join_set,
                 input,
@@ -865,6 +1168,7 @@ async fn run_with_global_scoped_stop(
                 config.output.output_directory.clone(),
                 progress.clone(),
                 Some(scope_stop.clone()),
+                ctx.clone(),
             );
         }
     }
@@ -904,6 +1208,7 @@ async fn run_with_scoped_stop(
     matcher: Arc<crate::matcher::legacy::MatcherConfig>,
     progress: ProgressReporter,
     precheck_skipper: Option<Arc<PrecheckSkipper>>,
+    ctx: RunCtx,
 ) -> Result<()> {
     let request_config = Arc::new(config.request.clone());
     let encoders = Arc::new(config.input.encoders.clone());
@@ -912,7 +1217,12 @@ async fn run_with_scoped_stop(
         .as_ref()
         .is_some_and(|skipper| skipper.can_fast_skip_scope(&config.future.stop.stop_scope));
     let mut join_set = JoinSet::new();
-    while join_set.len() < config.execution.concurrency {
+    while join_set.len() < ctx.control.concurrency() {
+        ctx.control.wait_if_paused().await;
+        if ctx.control.stop_requested() {
+            ctx.phase(RunPhase::Stopping);
+            break;
+        }
         let Some(scope_cases) = cases.next_scope(&config.future.stop.stop_scope) else {
             break;
         };
@@ -933,12 +1243,24 @@ async fn run_with_scoped_stop(
             progress.clone(),
             precheck_skipper.clone(),
             fast_precheck_skip_scope,
+            ctx.clone(),
         );
     }
 
     while let Some(result) = join_set.join_next().await {
         result??;
-        if let Some(scope_cases) = cases.next_scope(&config.future.stop.stop_scope) {
+        if ctx.control.stop_requested() {
+            continue;
+        }
+        while join_set.len() < ctx.control.concurrency() {
+            ctx.control.wait_if_paused().await;
+            if ctx.control.stop_requested() {
+                ctx.phase(RunPhase::Stopping);
+                break;
+            }
+            let Some(scope_cases) = cases.next_scope(&config.future.stop.stop_scope) else {
+                break;
+            };
             spawn_scope(
                 &mut join_set,
                 scope_cases,
@@ -956,6 +1278,7 @@ async fn run_with_scoped_stop(
                 progress.clone(),
                 precheck_skipper.clone(),
                 fast_precheck_skip_scope,
+                ctx.clone(),
             );
         }
     }
@@ -980,12 +1303,17 @@ fn spawn_scope(
     progress: ProgressReporter,
     precheck_skipper: Option<Arc<PrecheckSkipper>>,
     fast_precheck_skip_scope: bool,
+    ctx: RunCtx,
 ) {
     join_set.spawn(async move {
         let mut hits = 0usize;
         while let Some(input) = scope_cases.next() {
+            ctx.control.wait_if_paused().await;
+            if ctx.control.stop_requested() {
+                break;
+            }
             if hits >= max_hits {
-                progress.record_stop_triggered();
+                progress.record_scope_stopped();
                 progress.record_skipped_by(1 + scope_cases.len_remaining());
                 break;
             }
@@ -1002,10 +1330,12 @@ fn spawn_scope(
                 continue;
             }
 
-            match worker::execute_case(
+            let display_copy = input.display.clone();
+            match worker::execute_case_with_global(
                 client.clone(),
                 request_config.clone(),
                 limiter.clone(),
+                ctx.global_limiter.clone(),
                 delay,
                 encoders.clone(),
                 matcher.response_need(),
@@ -1014,15 +1344,16 @@ fn spawn_scope(
             .await
             {
                 Ok(result) => {
-                    let (matched, signature) = handle_match_result(
+                    let (matched, signature) = handle_match_result_with_ctx(
                         result,
                         matcher.as_ref(),
                         writer.clone(),
                         replay_client.clone(),
                         output_directory.clone(),
+                        Some(&ctx),
                     )
                     .await?;
-                    progress.record_response_signature(matched, &signature);
+                    progress.record_response_with_example(matched, &signature, &display_copy);
                     if matched {
                         hits += 1;
                     }
@@ -1031,6 +1362,15 @@ fn spawn_scope(
                     let kind = worker::classify_error(&error.error);
                     let elapsed_ms = error.elapsed_ms;
                     write_worker_error_log(error_logger.clone(), &error).await?;
+                    if let Some(sink) = &ctx.sink {
+                        sink.send(EngineEvent::Error(Box::new(ErrorEvent {
+                            kind,
+                            url: error.url.clone(),
+                            input: error.input.values.clone(),
+                            message: format!("{:#}", error.error),
+                            at: ctx.started.elapsed(),
+                        })));
+                    }
                     progress.record_error(kind, elapsed_ms);
                 }
             }
@@ -1101,12 +1441,25 @@ impl ScopeStopTracker {
     }
 }
 
+#[allow(dead_code)]
 async fn handle_match_result(
+    result: worker::WorkerResult,
+    matcher: &crate::matcher::legacy::MatcherConfig,
+    writer: Arc<Mutex<Box<dyn crate::output::ResultWriter>>>,
+    replay_client: Option<reqwest::Client>,
+    output_directory: Option<String>,
+) -> Result<(bool, crate::matcher::signature::ResponseSignature)> {
+    handle_match_result_with_ctx(result, matcher, writer, replay_client, output_directory, None)
+        .await
+}
+
+async fn handle_match_result_with_ctx(
     mut result: worker::WorkerResult,
     matcher: &crate::matcher::legacy::MatcherConfig,
     writer: Arc<Mutex<Box<dyn crate::output::ResultWriter>>>,
     replay_client: Option<reqwest::Client>,
     output_directory: Option<String>,
+    ctx: Option<&RunCtx>,
 ) -> Result<(bool, crate::matcher::signature::ResponseSignature)> {
     let headers_text = matcher
         .uses_response_headers()
@@ -1129,17 +1482,22 @@ async fn handle_match_result(
         result.input.values,
         &result.response.signature,
     );
-    let raw = if let Some(dir) = output_directory {
+    let need_raw = output_directory.is_some() || ctx.is_some_and(|c| c.sink.is_some());
+    let mut raw_saved_path = None;
+    let raw = if need_raw {
         let raw = RawExchange {
             request: result.rendered_request.raw(),
             response: result.response.raw_response().to_string(),
         };
-        let _ = save_raw_exchange(&dir, &record, &raw)?;
+        if let Some(dir) = output_directory {
+            raw_saved_path = Some(save_raw_exchange(&dir, &record, &raw)?);
+        }
         Some(raw)
     } else {
         None
     };
     writer.lock().await.write_record(&record, raw.as_ref())?;
+    let mut replayed = false;
     if let Some(replay_client) = replay_client {
         let _ = client::execute(
             &replay_client,
@@ -1148,6 +1506,21 @@ async fn handle_match_result(
             crate::matcher::legacy::ResponseNeed::StatusOnly,
         )
         .await;
+        replayed = true;
+    }
+    if let Some(c) = ctx {
+        if let Some(sink) = &c.sink {
+            let seq = c.seq.fetch_add(1, Ordering::Relaxed) + 1;
+            sink.send(EngineEvent::Hit(Box::new(HitEvent {
+                seq,
+                record,
+                raw_request: raw.as_ref().map(|r| r.request.clone()),
+                raw_response: raw.as_ref().map(|r| r.response.clone()),
+                raw_saved_path,
+                replayed,
+                at: c.started.elapsed(),
+            })));
+        }
     }
     Ok((true, result.response.signature))
 }

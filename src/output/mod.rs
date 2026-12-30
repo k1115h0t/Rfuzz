@@ -66,6 +66,32 @@ pub trait ResultWriter: Send {
     }
 }
 
+pub struct NullResultWriter;
+
+impl ResultWriter for NullResultWriter {
+    fn write_record(&mut self, _record: &OutputRecord, _raw: Option<&RawExchange>) -> Result<()> {
+        Ok(())
+    }
+}
+
+pub fn build_quiet_writer(config: &OutputConfig) -> Result<Box<dyn ResultWriter>> {
+    if config.path.is_none() {
+        return Ok(Box::new(NullResultWriter));
+    }
+    Ok(match config.format {
+        OutputFormat::Console => Box::new(console::ConsoleWriter::new(
+            open_text_writer(config.path.as_deref())?,
+            config.silent,
+        )),
+        OutputFormat::Jsonl => Box::new(jsonl::JsonlWriter::new(open_text_writer(
+            config.path.as_deref(),
+        )?)),
+        OutputFormat::Csv => Box::new(csv::CsvResultWriter::new(open_text_writer(
+            config.path.as_deref(),
+        )?)),
+    })
+}
+
 pub fn build_writer(
     config: &OutputConfig,
     mirror_writer: Option<Box<dyn Write + Send>>,
@@ -94,6 +120,14 @@ pub fn build_writer(
     } else {
         Ok(writer)
     }
+}
+
+pub(crate) fn write_summary_json(writer: impl Write, summary: &impl Serialize) -> Result<()> {
+    let mut writer = BufWriter::new(writer);
+    serde_json::to_writer_pretty(&mut writer, summary)?;
+    // Dropping BufWriter would silently discard errors from the final write.
+    writer.flush()?;
+    Ok(())
 }
 
 fn open_text_writer(path: Option<&str>) -> Result<Box<dyn Write + Send>> {
@@ -143,6 +177,24 @@ mod tests {
     use crate::config::{OutputConfig, OutputFormat};
 
     use super::*;
+
+    #[test]
+    fn summary_propagates_flush_errors() {
+        struct FlushFails;
+
+        impl Write for FlushFails {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Err(io::Error::other("flush failed"))
+            }
+        }
+
+        let result = write_summary_json(FlushFails, &serde_json::json!({"total": 1}));
+        assert_eq!(result.unwrap_err().to_string(), "flush failed");
+    }
 
     #[derive(Clone)]
     struct SharedBuffer(Arc<Mutex<Vec<u8>>>);

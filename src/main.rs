@@ -7,11 +7,19 @@ mod matcher;
 mod output;
 mod runtime_limits;
 mod template;
+mod tui;
 
 use anyhow::Result;
 
+fn main() -> Result<()> {
+    if tui::requested() {
+        return tui::run();
+    }
+    run_cli()
+}
+
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn run_cli() -> Result<()> {
     tracing_subscriber::fmt()
         .with_target(false)
         .without_time()
