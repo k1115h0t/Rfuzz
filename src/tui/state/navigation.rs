@@ -52,6 +52,13 @@ impl App {
             }
             return;
         }
+        if matches!(self.dialog, Some(Dialog::Confirm(Cmd::Quit, _)))
+            && ctrl
+            && matches!(k.code, Char('s' | 'S'))
+        {
+            self.dispatch(Action::Run(Cmd::SaveSession));
+            return;
+        }
         if self.dialog.is_some() || self.picker.is_some() {
             if k.code == Esc {
                 self.dispatch(Action::Dismiss);
@@ -215,8 +222,15 @@ impl App {
         }
     }
     pub fn browse(&mut self, direct: bool) {
+        self.start_picker(direct, false)
+    }
+    pub fn browse_session(&mut self) {
+        self.start_picker(false, true)
+    }
+    fn start_picker(&mut self, direct: bool, session: bool) {
         self.pending_baseline = None;
         let mut p = Picker::new(self.dir.clone());
+        p.session = session;
         if direct {
             p.input = Some(String::new());
             p.direct = true;
@@ -275,6 +289,8 @@ impl App {
                     if let Err(e) = p.visit(&path) {
                         self.notify(e.message(self.lang), true);
                     }
+                } else if p.session {
+                    self.restore_session(&path);
                 } else {
                     self.open(path);
                 }

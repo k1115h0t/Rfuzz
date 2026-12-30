@@ -30,25 +30,34 @@ use ui::theme::Mode;
 #[derive(Debug, Parser)]
 #[command(
     name = "rfuzz tui",
-    bin_name = "rfuzz tui",
     about = "本地摘要工作台 / Offline summary workspace",
     after_help = ": 命令 / Commands   ? 帮助 / Help   L 语言 / Language   Q 退出 / Quit"
 )]
 struct Args {
+    /// 界面语言，默认跟随系统 / Interface language (system by default)
     #[arg(long, value_enum)]
     lang: Option<Lang>,
+    /// 终端配色 / Terminal theme
     #[arg(long, value_enum, default_value_t = Mode::Auto)]
     theme: Mode,
+    /// 使用 ASCII 符号 / Use ASCII symbols
     #[arg(long)]
     ascii: bool,
     /// 同时播放的内置演示数 / Maximum simultaneous sample animations
     #[arg(long,default_value_t=3,value_parser=clap::value_parser!(u8).range(1..=16))]
     max_running: u8,
+    /// 三份内置演示 / Show three fictional local samples
     #[arg(long, conflicts_with_all = ["file", "open"])]
     demo: bool,
+    /// 在总览中打开摘要 / Open summaries in the overview
     #[arg(long, num_args = 1.., conflicts_with = "file")]
     open: Vec<PathBuf>,
+    /// 只恢复离线草稿 / Restore offline drafts only
+    #[arg(long, conflicts_with_all = ["file", "demo", "open"])]
+    session: Option<PathBuf>,
+    /// 本地摘要 / Local JSON or JSONL summary
     file: Option<PathBuf>,
+    /// 对比基准 / Baseline for comparison
     #[arg(requires = "file")]
     baseline: Option<PathBuf>,
 }
@@ -63,7 +72,11 @@ fn interactive() -> bool {
     io::stdin().is_terminal() && io::stdout().is_terminal()
 }
 pub(crate) fn run() -> Result<()> {
-    let args = Args::parse_from(env::args_os().skip(1));
+    let args = if requested() {
+        Args::parse_from(std::iter::once("rfuzz tui".into()).chain(env::args_os().skip(2)))
+    } else {
+        Args::parse()
+    };
     let lang = args.lang.unwrap_or_else(Lang::detect);
     if !interactive() {
         bail!("{}", lang.t(i18n::TERMINAL));
@@ -71,6 +84,9 @@ pub(crate) fn run() -> Result<()> {
     let cwd = env::current_dir()?;
     let mut app = App::new(lang, args.theme, args.ascii, cwd.clone());
     app.manager.limit = usize::from(args.max_running);
+    if let Some(path) = args.session {
+        app.restore_session(&cwd.join(path));
+    }
     if args.demo {
         app.manager.demo()
     }

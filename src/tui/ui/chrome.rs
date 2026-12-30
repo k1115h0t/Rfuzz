@@ -81,7 +81,7 @@ impl Ui<'_, '_> {
                 ]
             }
         } else if m.task().is_some_and(|t| t.tab == Tab::Setup) {
-            &[Enter, Open, Path, Demo, Overview, New, Quit]
+            &[Move, Enter, Overview, New, SaveSession, Language, Quit]
         } else if m.task().is_some_and(Task::in_progress) {
             &[Pause, Stop, Enter, Overview, Menu, Quit]
         } else {
@@ -151,7 +151,12 @@ impl Ui<'_, '_> {
                 .fg(self.th.dim),
             )
         } else {
-            Line::from(format!("   {}", self.t(m::NEED_FILE)).fg(self.th.warn))
+            let hint = match t.source {
+                Source::Blank => m::NEED_FILE,
+                Source::Sample(_) => m::READY_SAMPLE,
+                Source::File(_) => m::READY_FILE,
+            };
+            Line::from(format!("   {}", self.t(hint)).fg(self.th.dim))
         }
     }
     pub(super) fn sidebar(&mut self, area: Rect, strip: Rect) {

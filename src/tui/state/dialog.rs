@@ -75,12 +75,12 @@ impl ListKind {
     pub fn items(self, query: &str) -> Vec<Cmd> {
         use Cmd::*;
         if self == Self::New {
-            return vec![Blank, Clone, Open, Path, Demo];
+            return vec![Blank, Clone, Open, Path, LoadSession, Demo];
         }
         if self == Self::Task {
             return vec![
-                Rename, Clone, Reload, Export, Pause, Stop, Faster, Slower, Restart, Up, Down,
-                Remove,
+                Rename, Clone, Reload, Export, PlaySample, Pause, Stop, Faster, Slower, Restart,
+                Up, Down, Remove,
             ];
         }
         let mut entries: Vec<_> = Cmd::ALL
@@ -199,6 +199,9 @@ impl App {
                     self.dialog = None;
                     self.command(cmd);
                 }
+            }
+            Some(Dialog::Confirm(Cmd::Quit, _)) if action == Action::Run(Cmd::SaveSession) => {
+                self.save_session()
             }
             Some(Dialog::Confirm(cmd, index)) => {
                 match action {

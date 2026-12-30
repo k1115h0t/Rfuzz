@@ -14,6 +14,7 @@ pub(super) struct Picker {
     pub truncated: bool,
     pub input: Option<String>,
     pub direct: bool,
+    pub session: bool,
     pub preview: Option<Result<Summary, Issue>>,
     pub filter: Option<String>,
     pub cursor: usize,
@@ -34,6 +35,7 @@ impl Picker {
             truncated: false,
             input: None,
             direct: false,
+            session: false,
             preview: None,
             filter: None,
             cursor: 0,
@@ -52,7 +54,12 @@ impl Picker {
             }
             let Ok(item) = item else { continue };
             let Ok(kind) = item.file_type() else { continue };
-            if kind.is_dir() || (kind.is_file() && is_json(&item.path())) {
+            let visible = if self.session {
+                super::state::session::session_path(&item.path())
+            } else {
+                is_json(&item.path())
+            };
+            if kind.is_dir() || (kind.is_file() && visible) {
                 entries.push(Entry {
                     path: item.path(),
                     is_dir: kind.is_dir(),
@@ -140,7 +147,7 @@ impl Picker {
         // Read only the highlighted file, once per selection. Rendering never does I/O.
         self.preview = self
             .entry(self.selected)
-            .filter(|e| !e.is_dir)
+            .filter(|e| !self.session && !e.is_dir)
             .map(|e| Summary::open(e.path.clone()));
     }
 

@@ -5,4 +5,5 @@ pub mod export;
 pub mod navigation;
 pub mod overview;
 pub mod playback;
+pub mod session;
 pub mod task;

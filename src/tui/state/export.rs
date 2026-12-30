@@ -34,6 +34,7 @@ const HEADERS: [&str; 15] = [
 
 pub enum SaveData {
     Totals(Vec<Summary>),
+    Session(Vec<u8>),
 }
 pub struct Save {
     pub input: Editor,
@@ -44,10 +45,30 @@ pub struct Save {
 }
 
 impl Save {
+    pub fn new(dir: PathBuf, data: SaveData) -> Self {
+        let default = if matches!(data, SaveData::Session(_)) {
+            "rfuzz.rfuzz-session"
+        } else {
+            "rfuzz-totals.jsonl"
+        };
+        Self {
+            dir,
+            data,
+            input: Editor::new(default.into()),
+            overwrite: false,
+            choice: 0,
+        }
+    }
+    pub fn is_session(&self) -> bool {
+        matches!(self.data, SaveData::Session(_))
+    }
     pub fn path(&self) -> PathBuf {
         self.dir.join(self.input.value.trim().trim_matches('"'))
     }
     pub fn next_format(&mut self) {
+        if self.is_session() {
+            return;
+        }
         let mut path = PathBuf::from(self.input.value.trim().trim_matches('"'));
         let ext = match extension(&path).as_str() {
             "jsonl" => "csv",
@@ -59,6 +80,10 @@ impl Save {
     }
     pub fn bytes(&self, lang: Lang) -> Result<Vec<u8>, Label> {
         match &self.data {
+            SaveData::Session(bytes) if super::session::session_path(&self.path()) => {
+                Ok(bytes.clone())
+            }
+            SaveData::Session(_) => Err(m::SESSION_EXT),
             SaveData::Totals(rows) => encode(rows, &extension(&self.path()), lang),
         }
     }
@@ -161,13 +186,10 @@ impl App {
             self.fail(m::NO_EXPORT);
             return;
         }
-        self.dialog = Some(Dialog::Save(Save {
-            data: SaveData::Totals(rows),
-            input: Editor::new(String::from("rfuzz-totals.jsonl")),
-            dir: self.dir.clone(),
-            overwrite: false,
-            choice: 0,
-        }));
+        self.dialog = Some(Dialog::Save(Save::new(
+            self.dir.clone(),
+            SaveData::Totals(rows),
+        )));
     }
     pub fn write_save(&mut self) {
         let Some(Dialog::Save(save)) = &mut self.dialog else {
@@ -221,6 +243,11 @@ impl App {
             save.overwrite = false;
             self.fail(m::BAD_WRITE);
             return;
+        }
+        if save.is_session() {
+            for task in &mut self.manager.tasks {
+                task.dirty = false;
+            }
         }
         self.dialog = None;
         self.notify(format!("{}  {}", self.t(m::SAVED), path.display()), false);

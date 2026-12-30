@@ -5,6 +5,7 @@ use super::super::{
 use std::{path::PathBuf, time::Instant};
 
 pub type Id = u64;
+pub const SETUP_LEN: usize = 8;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
     Setup,
@@ -67,6 +68,15 @@ impl Task {
         task.log(m::CREATED, false);
         task
     }
+    pub fn copied_name(&self, lang: Lang, suffix: &str) -> String {
+        let name = self.label(lang);
+        let prefix: String = name
+            .chars()
+            .filter(|ch| !ch.is_control())
+            .take(95usize.saturating_sub(suffix.chars().count()))
+            .collect();
+        format!("{prefix} {suffix}")
+    }
     pub fn label(&self, lang: Lang) -> String {
         if !self.name.is_empty() {
             return self.name.clone();
@@ -112,7 +122,7 @@ impl Task {
     }
     pub fn len(&self) -> usize {
         match self.tab {
-            Tab::Setup => 4,
+            Tab::Setup => SETUP_LEN,
             Tab::Results => self.data.is_some() as usize * 7,
             Tab::Errors => {
                 self.data.as_ref().is_some_and(|s| s.error_counts.is_some()) as usize * 8

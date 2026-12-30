@@ -246,9 +246,9 @@ impl super::app::App {
                 let Source::Sample(clip) = task.source else {
                     return;
                 };
-                let name = task.label(self.lang);
+                let name = task.copied_name(self.lang, self.lang.t(m::COPY));
                 let mut new = self.manager.fresh();
-                new.name = format!("{}  #{}", name, new.id);
+                new.name = name;
                 new.play(clip, false);
                 self.manager.append(new);
                 self.manager.schedule();

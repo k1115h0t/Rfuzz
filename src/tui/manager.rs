@@ -96,7 +96,7 @@ impl Manager {
     pub fn draft(&mut self, lang: Lang, clone: bool) {
         let mut new = self.fresh();
         if let Some(original) = self.task().filter(|_| clone) {
-            new.name = format!("{} {}", original.label(lang), lang.t(m::COPY));
+            new.name = original.copied_name(lang, lang.t(m::COPY));
             new.source = original.source.clone();
             new.record = original.record;
             new.dirty = true;

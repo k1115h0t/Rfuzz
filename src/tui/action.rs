@@ -42,6 +42,8 @@ registry! {
     Ascii, GLOBAL, ASCII, ASCII, "A";
     Collapse, GLOBAL, COLLAPSE, COLLAPSE, "\\";
     PauseAll, GLOBAL, PAUSE_ALL, PAUSE_ALL, "P";
+    SaveSession, GLOBAL, SAVE_SESSION, SAVE_SHORT, "Ctrl+S";
+    LoadSession, GLOBAL, RESTORE_SESSION, RESTORE_SHORT, "F4";
     Limit, GLOBAL, LIMIT, LIMIT, "F8";
     Export, TASK, EXPORT, SHORT_EXPORT, "e";
     Compare, OVERVIEW, COMPARE, SHORT_COMPARE, "d";
@@ -60,6 +62,7 @@ registry! {
     Menu, TASK, MENU, MENU, ".";
     Pause, TASK, PAUSE, SHORT_PAUSE, "Space";
     Stop, TASK, STOP, SHORT_STOP, "s";
+    PlaySample, TASK, PLAY_SAMPLE, PLAY_SHORT, "F5";
     Restart, TASK, RESTART, RESTART, "R";
     Faster, TASK, FASTER, FASTER, "+"|"=";
     Slower, TASK, SLOWER, SLOWER, "-";
@@ -98,9 +101,17 @@ impl Cmd {
             {
                 Some(m::NO_EXPORT)
             }
+            SaveSession if current.is_none() => Some(m::NO_TASK),
             Compare => a.compare_disabled(),
             Mark | SortNext | SortPrev if a.manager.active.is_some() => Some(m::ONLY_OVERVIEW),
             Mark if current.is_none() => Some(m::NO_TASK),
+            PlaySample
+                if !current.is_some_and(|t| {
+                    matches!(t.source, Source::Sample(_)) && t.playback.is_none()
+                }) =>
+            {
+                Some(m::SAMPLE_DRAFT_ONLY)
+            }
             PauseAll if !a.manager.tasks.iter().any(|t| t.in_progress()) => Some(m::PLAY_FIRST),
             Pause | Stop if a.manager.active.is_none() && !a.manager.marks.is_empty() => {
                 let mut tasks = a

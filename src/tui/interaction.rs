@@ -491,3 +491,120 @@ fn custom_label_and_log_position_survive_import_and_refresh() {
     a.command(Cmd::Mark);
     assert!(Cmd::Export.disabled(&a).is_some());
 }
+#[test]
+fn saved_sessions_restore_order_and_references_without_reading_results() {
+    use state::task::Source;
+    let dir = Sandbox::new("session");
+    let file = dir.write(
+        "文件.json",
+        serde_json::to_vec(&report::Summary::sample(1)).unwrap(),
+    );
+    let mut a = app();
+    assert!(a.open(file.clone()));
+    let t = a.manager.task_mut().unwrap();
+    t.name = "月报".into();
+    t.dirty = true;
+    a.manager.demo();
+    a.command(Cmd::Quit);
+    a.key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL));
+    assert!(a.typing());
+    key(&mut a, KeyCode::Enter);
+    assert!(a.dialog.is_none());
+    assert!(!a.quit);
+    assert!(a.manager.tasks.iter().all(|t| !t.dirty));
+    let session = dir.0.join("rfuzz.rfuzz-session");
+    let raw = std::fs::read_to_string(&session).unwrap();
+    assert!(raw.contains("月报"));
+    assert!(!raw.contains("completed") && !raw.contains("matched"));
+    std::fs::remove_file(&file).unwrap();
+    let mut b = app();
+    b.dir = dir.0.clone();
+    key(&mut b, KeyCode::F(4));
+    let picker = b.picker.as_ref().unwrap();
+    assert!(picker.session);
+    assert!(picker.preview.is_none());
+    assert_eq!(picker.len(), 1);
+    key(&mut b, KeyCode::Enter);
+    assert!(b.picker.is_none());
+    assert_eq!(b.manager.tasks.len(), 4);
+    assert!(b
+        .manager
+        .tasks
+        .iter()
+        .all(|t| t.data.is_none() && t.playback.is_none()));
+    assert_eq!(b.manager.tasks[0].source, Source::File(file));
+    assert_eq!(b.manager.tasks[0].name, "月报");
+    b.jump(1);
+    b.enter();
+    assert!(b.notice.as_ref().unwrap().2);
+    b.jump(2);
+    assert_eq!(b.manager.task().unwrap().source, Source::Sample(0));
+    b.enter();
+    assert!(b.manager.task().unwrap().in_progress());
+    assert_eq!(b.manager.tasks.len(), 4);
+}
+#[test]
+fn malformed_sessions_are_all_or_nothing_and_valid_ones_append() {
+    let mut a = app();
+    a.manager.demo();
+    let dir = Sandbox::new("invalid");
+    for invalid in [
+        r#"{"version":2,"tasks":[{}]}"#,
+        r#"{"version":1,"tasks":[{}, {"sample":42}]}"#,
+        r#"{"version":1,"tasks":[{"file":"a.json","sample":1}]}"#,
+        r#"{"version":1,"tasks":[{"file":"a.json","record":1024}]}"#,
+        r#"{"version":1,"tasks":[{"name":"bad\nlabel"}]}"#,
+        r#"{"version":1,"tasks":[{"unknown":true}]}"#,
+        r#"{"version":1,"tasks":[]}"#,
+    ] {
+        assert!(!a.restore_session(&dir.write("test.rfuzz-session", invalid)));
+        assert_eq!(a.manager.tasks.len(), 3);
+    }
+    assert!(a.restore_session(&dir.write(
+        "test.rfuzz-session",
+        r#"{"version":1,"tasks":[{"file":"x.json","record":4}]}"#
+    )));
+    assert_eq!(a.manager.tasks.len(), 4);
+    assert!(a.manager.tasks[0].in_progress());
+    assert_eq!(a.manager.task().unwrap().record, 4);
+    assert_eq!(
+        a.manager.task().unwrap().source,
+        state::task::Source::File(dir.0.join("x.json"))
+    );
+    assert!(a.manager.task().unwrap().data.is_none());
+}
+#[test]
+fn quick_start_slots_remain_visible_at_every_height() {
+    for (w, h) in [
+        (60, 16),
+        (70, 18),
+        (80, 20),
+        (86, 21),
+        (110, 27),
+        (120, 24),
+        (130, 30),
+        (200, 50),
+    ] {
+        let mut a = app();
+        a.lang = Lang::En;
+        let (text, buttons) = screen(&a, w, h);
+        for cmd in a.setup_actions() {
+            assert!(
+                text.contains(a.t(cmd.spec().label)),
+                "missing {cmd:?} at {w}x{h}\n{text}"
+            );
+            let exists =
+                (0..h).any(|y| (0..w).any(|x| buttons.hit(x, y) == Some(action::Action::Run(cmd))));
+            assert!(exists, "missing hit region for {cmd:?} at {w}x{h}");
+        }
+        a.move_by(isize::MAX);
+        a.enter();
+        assert!(matches!(
+            a.dialog,
+            Some(state::dialog::Dialog::List(
+                state::dialog::ListKind::Palette,
+                ..
+            ))
+        ));
+    }
+}

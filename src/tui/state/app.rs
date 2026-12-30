@@ -125,7 +125,7 @@ impl App {
                         let task = self.manager.task_mut().unwrap();
                         task.record = index;
                         if task.name.is_empty() {
-                            task.name = format!("{} #{}", task.label(self.lang), index + 1)
+                            task.name = task.copied_name(self.lang, &format!("#{}", index + 1))
                         }
                     }
                 }
@@ -245,6 +245,8 @@ impl App {
                     .unwrap_or_default();
                 self.dialog = Some(Dialog::Rename(Editor::new(name)));
             }
+            SaveSession => self.save_session(),
+            LoadSession => self.browse_session(),
             Export => self.start_export(),
             Compare => self.compare(),
             Mark => self.manager.mark(),
@@ -258,6 +260,18 @@ impl App {
             }
             Limit => self.dialog = Some(Dialog::Limit(Editor::new(self.manager.limit.to_string()))),
             Reload => self.reload(),
+            PlaySample => {
+                let Some(task) = self.manager.task_mut() else {
+                    return;
+                };
+                let Source::Sample(index) = task.source else {
+                    return;
+                };
+                task.play(index, false);
+                self.manager.active = Some(task.id);
+                self.sidebar = false;
+                self.manager.schedule();
+            }
             Pause | PauseAll | Faster | Slower | Restart => self.control_demo(c),
             Stop => self.dialog = Some(Dialog::Confirm(Stop, 0)),
             Remove => self.dialog = Some(Dialog::Confirm(Remove, 0)),
@@ -303,17 +317,27 @@ impl App {
             _ => self.dialog = Some(Dialog::Detail),
         }
     }
-    pub fn setup_actions(&self) -> [Cmd; 4] {
-        let first = if self
-            .manager
-            .task()
-            .is_some_and(|t| matches!(t.source, Source::File(_)))
-        {
-            Cmd::Reload
-        } else {
-            Cmd::Open
+    pub fn setup_actions(&self) -> [Cmd; super::task::SETUP_LEN] {
+        use Cmd::*;
+        let task = self.manager.task();
+        let first = match task.map(|t| &t.source) {
+            Some(Source::File(_)) if task.is_some_and(|t| t.data.is_some()) => {
+                [Reload, Results, Compare, Export]
+            }
+            Some(Source::File(_)) => [Reload, Open, Path, Demo],
+            Some(Source::Sample(_)) if task.is_some_and(|t| t.playback.is_some()) => {
+                [Results, Restart, Compare, Export]
+            }
+            Some(Source::Sample(_)) => [PlaySample, Open, Path, Demo],
+            _ => [Open, Path, Demo, LoadSession],
         };
-        [first, Cmd::Path, Cmd::Demo, Cmd::Rename]
+        let last = if first.contains(&LoadSession) {
+            Palette
+        } else {
+            LoadSession
+        };
+        let [a, b, c, d] = first;
+        [a, b, c, d, Rename, Clone, SaveSession, last]
     }
     pub fn back(&mut self) {
         if self.dialog.take().is_some() {

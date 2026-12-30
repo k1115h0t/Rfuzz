@@ -124,6 +124,8 @@ impl Ui<'_, '_> {
                     area,
                     if save.overwrite {
                         m::OVERWRITE
+                    } else if save.is_session() {
+                        m::SAVE_SESSION
                     } else {
                         m::EXPORT
                     },
@@ -139,17 +141,17 @@ impl Ui<'_, '_> {
                     Length(1),
                 ])
                 .areas(box_area);
-                let super::super::state::export::SaveData::Totals(rows) = &save.data;
-                self.line(
-                    caption,
-                    format!(
+                use super::super::state::export::SaveData;
+                let text = match &save.data {
+                    SaveData::Session(_) => format!(" {}", self.t(m::SESSION_HINT)),
+                    SaveData::Totals(rows) => format!(
                         " {} {}  {}",
                         self.t(m::MARKED),
                         rows.len(),
                         self.t(m::FOR_EXPORT)
-                    )
-                    .fg(self.th.dim),
-                );
+                    ),
+                };
+                self.line(caption, text.fg(self.th.dim));
                 self.line(
                     dir,
                     format!(" {}", clean(&save.dir.to_string_lossy())).fg(self.th.dim),
@@ -167,16 +169,24 @@ impl Ui<'_, '_> {
                         &save.input.value,
                         save.input.cursor,
                     );
-                    self.line(note, format!(" {}", self.t(m::EXPORT_HINT)).fg(self.th.dim));
-                    self.buttons(
-                        footer,
-                        &[
-                            ("Tab", m::FORMAT_SWITCH, Action::Swap),
-                            ("Enter", m::CONFIRM, Action::Accept),
-                            ("Esc", m::BACK, Action::Dismiss),
-                        ],
-                        true,
-                    )
+                    self.line(
+                        note,
+                        format!(
+                            " {}",
+                            self.t(if save.is_session() {
+                                m::SESSION_EXT
+                            } else {
+                                m::EXPORT_HINT
+                            })
+                        )
+                        .fg(self.th.dim),
+                    );
+                    let buttons = [
+                        ("Tab", m::FORMAT_SWITCH, Action::Swap),
+                        ("Enter", m::CONFIRM, Action::Accept),
+                        ("Esc", m::BACK, Action::Dismiss),
+                    ];
+                    self.buttons(footer, &buttons[usize::from(save.is_session())..], true)
                 }
             }
             Dialog::Compare(c) => self.compare(area, c),
@@ -219,8 +229,9 @@ impl Ui<'_, '_> {
                     66,
                     12,
                 );
-                let [info, names, footer] =
-                    Layout::vertical([Length(2), Min(0), Length(1)]).areas(body);
+                let [info, names, session, footer] =
+                    Layout::vertical([Length(2), Min(0), Length(u16::from(quit)), Length(1)])
+                        .areas(body);
                 self.line(
                     info,
                     format!(
@@ -247,7 +258,19 @@ impl Ui<'_, '_> {
                         items.push(Line::from(format!("  {}", clean(&t.label(self.a.lang)))));
                     }
                 }
+                if items.len() > names.height as usize && names.height > 0 {
+                    let remaining = items.len() + 1 - names.height as usize;
+                    items.truncate(names.height as usize - 1);
+                    items.push(Line::from(format!("  +{remaining}").fg(self.th.dim)));
+                }
                 self.f.render_widget(Paragraph::new(items), names);
+                if quit {
+                    self.buttons(
+                        session,
+                        &[("Ctrl+S", m::SAVE_EXIT, Action::Run(Cmd::SaveSession))],
+                        false,
+                    );
+                }
                 self.choices(footer, *selection, command.spec().label);
             }
         }
@@ -270,7 +293,9 @@ impl Ui<'_, '_> {
     pub(super) fn picker(&mut self, area: Rect, p: &Picker) {
         let inside = self.popup(
             area,
-            if self.a.pending_baseline.is_some() {
+            if p.session {
+                m::RESTORE_SESSION
+            } else if self.a.pending_baseline.is_some() {
                 m::BASELINE
             } else {
                 m::OPEN
@@ -296,10 +321,21 @@ impl Ui<'_, '_> {
         } else {
             self.line(
                 input,
-                format!(" {}   {}", self.t(m::SHORT_PATH), self.t(m::CHOOSE)).fg(self.th.dim),
+                format!(
+                    " {}   {}",
+                    self.t(m::SHORT_PATH),
+                    self.t(if p.session {
+                        m::SESSION_CHOOSE
+                    } else {
+                        m::CHOOSE
+                    })
+                )
+                .fg(self.th.dim),
             )
         }
-        self.bind(input, Action::TypePath);
+        if !p.typing() {
+            self.bind(input, Action::TypePath);
+        }
         let range = window(p.selected, p.len(), body.height);
         if range.is_empty() && p.input.is_none() {
             self.line(body, self.t(m::NO_FILES).fg(self.th.warn));
@@ -335,6 +371,8 @@ impl Ui<'_, '_> {
         }
         if p.input.is_some() {
             self.line(two, self.t(m::PASTE_HINT).fg(self.th.dim));
+        } else if p.session {
+            self.line(two, self.t(m::OPEN_DRAFTS).fg(self.th.dim));
         } else {
             match &p.preview {
                 Some(Ok(s)) => self.line(

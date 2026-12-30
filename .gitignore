@@ -1,4 +1,7 @@
 /target/
+/viewer/target/
+*.rfuzz-session
+rfuzz-totals.*
 *.pdb
 /superpowers/
 /.agents/
