@@ -84,41 +84,15 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, app: &App, current: &Report) {
     let l = app.lang;
     let old = app.baseline.as_ref();
     let h = area.height;
-    let sources_h = match h {
-        0..=14 => 2,
-        15 => 4,
-        16..=21 => 5,
-        _ => 6,
-    };
     let gap = u16::from(h >= 23);
     let mix_h = if h >= 20 && area.width >= 66 {
-        if h >= 25 {
-            5
-        } else {
-            4
-        }
+        4 + u16::from(h >= 25)
     } else {
         0
     };
+    // Leave room for the longest table, including both borders and its header.
+    let sources_h = (h - 11 - mix_h - gap * 2).min(6);
     let top = Rect::new(area.x, area.y, area.width, sources_h);
-    if let Some(b) = old {
-        if sources_h == 2 {
-            source(ui, row(top, 0), current, false, app.errors_tab);
-            source(ui, row(top, 1), b, true, app.errors_tab);
-        } else {
-            let w = (top.width - 1) / 2;
-            source(ui, slice(top, 0, w), current, false, app.errors_tab);
-            source(
-                ui,
-                slice(top, w + 1, top.width - w - 1),
-                b,
-                true,
-                app.errors_tab,
-            );
-        }
-    } else {
-        source(ui, top, current, false, app.errors_tab);
-    }
     let body = Rect::new(
         area.x,
         top.bottom() + gap,
@@ -129,6 +103,8 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, app: &App, current: &Report) {
     let previous = old.map(|r| metrics(&r.summary, l, app.errors_tab));
     let selected = app.selected_metric();
     let focus = rows[selected];
+    let previous_value = previous.as_ref().and_then(|v| v[selected].1);
+    highlights::draw(ui, top, app, current, focus, previous_value);
     let missing = app.errors_tab
         && (current.summary.error_counts.is_none()
             || old.is_some_and(|r| r.summary.error_counts.is_none()));
@@ -143,14 +119,7 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, app: &App, current: &Report) {
             false,
         );
         let metrics_box = slice(body, w + 1, body.width - w - 1);
-        detail(
-            ui,
-            metrics_box,
-            app,
-            focus,
-            previous.as_ref().and_then(|v| v[selected].1),
-            missing,
-        );
+        detail(ui, metrics_box, app, focus, previous_value, missing);
     } else {
         table(ui, body, app, &rows, previous.as_deref(), missing);
     }
@@ -164,80 +133,6 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, app: &App, current: &Report) {
             app.errors_tab,
         );
     }
-}
-
-fn source(ui: &mut Ui, area: Rect, r: &Report, base: bool, errors: bool) {
-    let lang = ui.lang;
-    let t = |zh, en| lang.t(zh, en);
-    let (id, title, color) = if base {
-        ("B", t("基准", "Baseline"), VIOLET)
-    } else {
-        ("A", t("当前", "Current"), CYAN)
-    };
-    let s = &r.summary;
-    let (caption, value, total) = if errors {
-        (t("错误率", "Error rate"), s.errors, s.requests)
-    } else {
-        (t("完成率", "Complete"), s.completed, s.total)
-    };
-    let label = pct(value, total);
-    let filename = |width| match &r.source {
-        Source::File(p) => name(p, width),
-        Source::ExampleA => t("示例 A", "Sample A").to_owned(),
-        Source::ExampleB => t("示例 B", "Sample B").to_owned(),
-    };
-    if area.height <= 2 {
-        let r = row(area, 0);
-        ui.line(
-            r,
-            Line::from(vec![
-                format!(" {id} ").fg(BG).bg(color).bold(),
-                format!("  {}", filename(area.width - 27)).fg(TEXT),
-            ]),
-        );
-        ui.right(r, format!("{caption}  {label} ").fg(color));
-        if area.height == 2 {
-            ui.meter(row(area, 1), value, total, color);
-        }
-        return;
-    }
-    let content = ui.panel(area, &format!("{id}  {title}"), color, false);
-    let badge = if caption.width() + label.width() + title.width() + 14 > area.width as usize {
-        format!(" {label} ")
-    } else {
-        format!(" {caption}  {label} ")
-    };
-    ui.right(
-        inset(row(area, 0), 2, 0),
-        badge.fg(color).bg(SURFACE).bold(),
-    );
-    let first = row(content, 0);
-    ui.line(first, filename(content.width).fg(TEXT).bold());
-    if content.height >= 4 {
-        let sub = match &r.source {
-            Source::File(path) => path
-                .parent()
-                .map_or_else(String::new, |p| path_label(p, content.width)),
-            _ => t("内置示例", "Built-in example").to_owned(),
-        };
-        ui.line(row(content, 1), sub.fg(MUTED));
-    }
-    if content.height >= 3 {
-        let info = row(content, content.height - 2);
-        let n = number(value.into(), 9, false);
-        let max = number(total.into(), 9, false);
-        let count = format!("{n} / {max}");
-        let text = if errors {
-            t("错误 / 请求", "Errors / requests")
-        } else {
-            t("已完成", "Completed")
-        };
-        if count.width() + text.width() + 1 < info.width as usize {
-            ui.line(info, text.fg(MUTED));
-        }
-        ui.right(info, count.fg(color));
-    }
-    ui.meter(row(content, content.height - 1), value, total, color);
 }
 
 fn change_color(errors: bool, index: usize, diff: i128) -> Color {
@@ -379,20 +274,7 @@ fn detail(
         let (relative, tint) = match (metric.1, previous) {
             (Some(now), Some(base)) if base > 0 => {
                 let delta = i128::from(now) - i128::from(base);
-                let diff = 100.0 * delta as f64 / base as f64;
-                let text = if delta == 0 {
-                    "0.0%".to_owned()
-                } else if diff.abs() < 0.05 {
-                    if delta > 0 {
-                        "↑ <0.1%".into()
-                    } else {
-                        "↓ <0.1%".into()
-                    }
-                } else if diff.abs() > 99999.0 {
-                    format!("{diff:+.2e}%")
-                } else {
-                    format!("{diff:+.1}%")
-                };
+                let text = highlights::relative(now, base);
                 (text, change_color(app.errors_tab, selected, delta))
             }
             _ => ("—".to_owned(), MUTED),
@@ -428,16 +310,32 @@ fn detail(
             let meter = slice(r, 3, inner.width - 12);
             ui.meter(meter, value.unwrap_or(0), max, color);
         }
-    } else {
-        let r = row(inner, offset + 2);
-        ui.line(
-            r,
-            Line::from(vec![
-                " C ".fg(BG).bg(VIOLET).bold(),
-                t("  选择基准", "  Add a baseline").fg(TEXT),
-            ]),
+    } else if let (Some(current), Some(value)) = (&app.current, metric.1) {
+        let s = &current.summary;
+        let (caption, part, whole) = if app.errors_tab {
+            (t("占全部错误", "Share of errors"), value, s.errors)
+        } else {
+            match selected {
+                0 | 1 => (t("完成率", "Completion"), s.completed, s.total),
+                2 => (t("错误率", "Error rate"), s.errors, s.requests),
+                6 => (t("占计划总量", "Share of total"), value, s.total),
+                _ => (t("占全部请求", "Request share"), value, s.requests),
+            }
+        };
+        let label = row(inner, offset + 2);
+        ui.line(label, caption.fg(MUTED));
+        ui.right(label, pct(part, whole).fg(CYAN).bold());
+        ui.meter(row(label, 1), part, whole, CYAN);
+        let n = (inner.width - 3) / 2;
+        ui.right(
+            row(label, 2),
+            format!(
+                "{} / {}",
+                number(part.into(), n, false),
+                number(whole.into(), n, false)
+            )
+            .fg(MUTED),
         );
-        ui.bind(r, KeyCode::Char('c'));
     }
     let description = meaning(lang, app.errors_tab, selected);
     let break_y = if height >= 12 { height - 5 } else { height - 4 };

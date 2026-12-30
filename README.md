@@ -82,7 +82,37 @@ cargo install --path .
 
 ## Offline summary viewer
 
-Run `rfuzz` without arguments in an interactive terminal. Use the arrow keys or click a menu item. Press **D** to try the demo or **O** to open a local summary. The viewer starts in your system language. Press **L** to switch between English and Chinese or **T** to toggle the light and dark themes.
+Run `rfuzz` in an interactive terminal. Use the arrow keys to move, **Enter** to select and **Esc** to go back. You can also click the menus and buttons. Choose **Try the demo** to explore the viewer without any files.
+
+![Selecting Compare two summaries on the home screen](docs/tui-home-en.png)
+
+### Compare two summaries
+
+1. Select **Compare two summaries**. Choose the newer file, check its preview and press **Enter**.
+2. Select the earlier file as the baseline. The first file stays marked **Current**. Press **Esc** to go back a step without losing the folder or your selection.
+3. Move through the metrics to read what changed. Press **Enter** for exact counts or **Space** for [Actions](docs/tui-actions-en.png). If the files are in the wrong order, choose **Swap the two files**.
+
+![Error counts, relative change and request distribution for two sample files](docs/tui-en.png)
+
+**A is the current summary and B is the baseline.** The demo shows a drop from 20 errors to 8. The difference is `−12` and the relative change is `−60.0%`. A zero baseline gives `—` for relative change. The bars below show each category’s share of requests.
+
+For a single file, choose **Open a summary**. Filter names with **/** or select **Type path** to paste a local path. Use the left and right arrows to edit it and **Enter** to confirm. After returning home with **Esc**, choose **Resume last view** to restore the same tab and metric. The viewer saves no history when you quit.
+
+<details>
+<summary>Keyboard shortcuts and direct commands</summary>
+
+| Key | Action |
+| --- | --- |
+| **↑ ↓** or **j k** | Move through menus, files or metrics. The scroll wheel works too. |
+| **Enter** / **Esc** | Select or go back. In the file picker, **←** goes up one folder. |
+| **O** / **C** / **D** | From home, open one summary, compare two files or try the demo. |
+| **P** / **Ctrl+U** | Enter a path or clear the input. |
+| **Space** | Open the actions menu on a report. |
+| **S** / **X** / **U** | Swap summaries, remove a baseline or undo removal. |
+| **Tab** / **1** / **2** | Switch between the overview and error categories. |
+| **R** | Reload the folder or summaries. A failed reload preserves the previous data. |
+| **L** / **T** | Switch languages or themes. Use **F2** for language while typing. |
+| **?** / **Q** | Show help or quit. **Ctrl+C** also exits during text entry. |
 
 ```bash
 rfuzz tui --demo
@@ -90,24 +120,9 @@ rfuzz tui --lang en summary.json
 rfuzz tui current.json baseline.json
 ```
 
-![Two example summaries in the English terminal viewer](docs/tui-en.png)
+</details>
 
-[Home screen](docs/tui-home-en.png) · [Error categories in the light theme](docs/tui-light-en.png)
-
-**A is the current summary and B is the baseline.** In the demo, the error count fell from 20 to 8. The table shows the difference (`−12`) and the detail panel shows the relative change (`−60.0%`). The bars below show each category’s share of requests. If the baseline is zero, the relative change appears as `—`.
-
-Press **O**, then **/** to filter by name. Move through the list to preview files. Press **Enter** or click the preview to open the selection. Press **C** to add a baseline. Scroll to move between metrics and click the selected row or the detail panel to see exact counts.
-
-| Key | Action |
-| --- | --- |
-| **↑ ↓** or **j k** | Move through menus, files or metrics. |
-| **Enter** / **←** | Open a selection or inspect a metric. In the file picker, **←** goes up one folder. |
-| **O** / **C** | Open a new summary or add a baseline to the current one. |
-| **/** / **P** | Filter names or type a path in the file picker. While typing, use **Ctrl+U** to clear the input and **F2** to switch languages. |
-| **S** / **X** | Swap A and B or remove the baseline. |
-| **Tab** / **1** / **2** | Switch between the overview and error categories. |
-| **R** | Reload the folder or the open summaries. A failed reload keeps the previous data. |
-| **?** / **Esc** / **Q** | Show help, go back or quit. **Ctrl+C** also exits during text entry. |
+[See error categories in the light theme](docs/tui-light-en.png) · [Design and acceptance scenarios in Chinese](docs/tui-design.md)
 
 Use a UTF-8 terminal, ideally 80×24 or larger. The minimum size is 54×17. Narrow layouts hide some charts, but **Enter** still opens the details. Set `NO_COLOR=1` for patterned bars in monochrome terminals.
 

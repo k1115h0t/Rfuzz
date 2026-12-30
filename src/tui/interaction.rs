@@ -66,18 +66,19 @@ fn clicks_follow_visible_labels_and_overlays_block_underlying_actions() {
     assert_eq!(app.selected_metric(), 2);
     click(&mut app, "相对变化");
     assert!(app.detail);
-    click(&mut app, "移除");
-    assert!(app.baseline.is_some());
+    click(&mut app, "更多操作");
+    assert!(app.detail && app.menu.is_none());
     click(&mut app, "下一项");
     assert_eq!(app.selected_metric(), 3);
     click(&mut app, "Esc 返回");
     assert!(!app.detail);
     click(&mut app, "English");
     assert_eq!(app.lang, Lang::En);
-    click(&mut app, "Clear");
+    click(&mut app, "Actions");
+    click(&mut app, "Remove baseline");
     assert!(app.baseline.is_none());
     click(&mut app, "Add a baseline");
-    assert!(app.picker.unwrap().baseline);
+    assert!(app.picker.unwrap().purpose.is_baseline());
 }
 
 #[test]
@@ -330,4 +331,220 @@ fn filtering_previews_only_the_selection_and_reserves_shortcuts_for_text() {
     fs::remove_file(sample).unwrap();
     fs::remove_file(broken).unwrap();
     fs::remove_dir(dir).unwrap();
+}
+
+fn sample_dir() -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("rfuzz-view-{}", rand::random::<u64>()));
+    fs::create_dir(&dir).unwrap();
+    let json = |errors| {
+        format!(
+            r#"{{"total":100,"completed":100,"requests":100,"matched":10,"filtered":{},"errors":{errors},"skipped":0}}"#,
+            90 - errors
+        )
+    };
+    fs::write(dir.join("01 当前.json"), json(8)).unwrap();
+    fs::write(dir.join("02 基准.json"), json(20)).unwrap();
+    fs::write(dir.join("03 损坏.json"), "{").unwrap();
+    dir
+}
+
+fn remove_samples(dir: PathBuf) {
+    for name in ["01 当前.json", "02 基准.json", "03 损坏.json"] {
+        fs::remove_file(dir.join(name)).unwrap();
+    }
+    fs::remove_dir(dir).unwrap();
+}
+
+#[test]
+fn compare_inspect_and_resume_with_just_arrows_enter_and_escape() {
+    let dir = sample_dir();
+    for lang in [Lang::Zh, Lang::En] {
+        let mut app = App::new(lang, dir.clone());
+        app.key(key(Down));
+        app.key(key(Enter));
+        let first = screen(&app, 80, 24);
+        assert!(first.contains("1/2") && first.contains("01 当前.json"));
+        app.key(key(Enter));
+        assert!(app.current.is_none());
+        let second = screen(&app, 80, 24);
+        assert!(second.contains("2/2") && second.contains("01 当前.json"));
+        assert_eq!(
+            app.picker.as_ref().unwrap().choice(),
+            Some(dir.join("02 基准.json"))
+        );
+        app.key(key(Enter));
+        let comparison = screen(&app, 80, 24);
+        assert!(comparison.contains("-60.0%") && comparison.contains("-12"));
+        app.key(key(Right));
+        app.key(key(Down));
+        app.key(key(Enter));
+        assert!(app.detail && app.errors_tab);
+        app.key(key(Esc));
+        app.key(key(Esc));
+        let last = screen(&app, 80, 24);
+        assert!(last.contains(lang.t("继续上次查看", "Resume last view")));
+        assert!(last.contains(lang.t("错误", "Errors")) && last.contains("02 基准.json"));
+        assert!(!app.key(key(Esc)), "Back must not quit twice");
+        app.key(key(Enter));
+        assert!(app.errors_tab && !app.detail);
+        assert_eq!(app.selected_metric(), 1);
+        assert_eq!(app.current.unwrap().summary.errors, 8);
+        assert_eq!(app.baseline.unwrap().summary.errors, 20);
+    }
+    remove_samples(dir);
+}
+
+#[test]
+fn bad_or_duplicate_second_file_and_back_keep_the_previous_session() {
+    let dir = sample_dir();
+    let mut app = App::new(Lang::Zh, dir.clone());
+    app.demo();
+    app.key(key(End));
+    app.key(key(Esc));
+    app.key(key(Char('c')));
+    app.key(key(Char('/')));
+    app.paste("当前");
+    app.key(key(Enter));
+    app.key(key(Home));
+    app.key(key(Enter));
+    assert!(matches!(app.notice, Some(Notice::Duplicate)));
+    app.key(key(End));
+    app.key(key(Enter));
+    assert!(matches!(app.notice, Some(Notice::Failed(_))));
+    assert!(app.current.is_none());
+    assert!(app.last.is_some());
+    app.key(key(Esc));
+    let p = app.picker.as_ref().unwrap();
+    assert_eq!(p.filter.as_deref(), Some("当前"));
+    assert_eq!(p.choice(), Some(dir.join("01 当前.json")));
+    app.key(key(Esc));
+    app.key(key(Esc));
+    app.key(key(Enter));
+    assert!(matches!(
+        app.current.as_ref().unwrap().source,
+        Source::ExampleA
+    ));
+    assert!(matches!(
+        app.baseline.as_ref().unwrap().source,
+        Source::ExampleB
+    ));
+    assert_eq!(app.selected_metric(), 6);
+    remove_samples(dir);
+}
+
+#[test]
+fn a_paste_is_editable_before_it_opens_and_preserves_the_view_on_error() {
+    let dir = sample_dir();
+    let mut app = App::new(Lang::En, dir.clone());
+    app.demo();
+    app.paste("01 当前.json\n02 基准.json");
+    assert!(matches!(app.notice, Some(Notice::BadPaste)));
+    assert!(app.picker.is_none());
+    app.paste("\"01 旧前.json\"\r\n");
+    app.key(key(Enter));
+    assert!(matches!(app.notice, Some(Notice::Failed(_))));
+    assert!(app.baseline.is_some());
+    app.key(key(Home));
+    for _ in 0..5 {
+        app.key(key(Right));
+    }
+    app.key(key(Backspace));
+    app.paste("当");
+    app.key(key(End));
+    app.key(key(Left));
+    app.key(key(Delete));
+    app.key(key(Char('"')));
+    assert_eq!(
+        app.picker.as_ref().unwrap().choice(),
+        Some(dir.join("01 当前.json"))
+    );
+    app.key(key(Enter));
+    assert!(app.picker.is_none() && app.baseline.is_none());
+    assert_eq!(app.current.unwrap().summary.total, 100);
+    remove_samples(dir);
+}
+
+#[test]
+fn actions_offer_an_undo_only_when_it_will_restore_a_baseline() {
+    let mut app = App::new(Lang::Zh, ".".into());
+    app.demo();
+    click(&mut app, "更多操作");
+    click(&mut app, "移除基准");
+    assert!(app.baseline.is_none());
+    click(&mut app, "撤销");
+    assert!(app.baseline.is_some());
+    app.key(key(Char('x')));
+    app.key(key(Char(' ')));
+    let menu = screen(&app, 54, 17);
+    assert!(menu.contains("撤销移除") && !menu.contains("交换当前与基准"));
+    app.key(key(Down));
+    app.key(key(Enter));
+    assert!(app.menu.is_none() && app.baseline.is_some());
+    app.key(key(Char('s')));
+    let out = screen(&app, 80, 24);
+    assert!(out.contains("+150.0%") && out.contains("+12"));
+    app.baseline.as_mut().unwrap().summary.errors = 0;
+    let zero = screen(&app, 80, 24);
+    assert!(zero.contains("基准为零") && !zero.contains("inf%"));
+}
+
+#[test]
+fn empty_states_offer_an_action_and_direct_entry_returns_to_its_origin() {
+    let dir = std::env::temp_dir().join(format!("rfuzz-empty-{}", rand::random::<u64>()));
+    fs::create_dir(&dir).unwrap();
+    let mut app = App::new(Lang::En, dir.clone());
+    app.key(key(Enter));
+    let empty = screen(&app, 54, 17);
+    assert!(empty.contains("No JSON files") && empty.contains("Enter Type a path"));
+    app.key(key(Enter));
+    app.key(key(Enter));
+    assert!(matches!(app.notice, Some(Notice::NeedPath)));
+    app.key(key(Esc));
+    app.key(key(Esc));
+    app.paste("q.json");
+    assert!(app.picker.as_ref().unwrap().entries.is_empty());
+    app.key(key(Esc));
+    assert!(app.picker.is_none());
+    app.demo();
+    app.key(key(Char('p')));
+    app.paste("not a file.json");
+    app.key(key(Esc));
+    assert!(app.picker.is_none() && app.baseline.is_some());
+    fs::remove_dir(dir).unwrap();
+}
+
+#[test]
+fn headline_keeps_small_differences_visible_when_large_counts_round_together() {
+    let mut app = App::new(Lang::En, ".".into());
+    app.demo();
+    app.current.as_mut().unwrap().summary.errors = u64::MAX;
+    app.baseline.as_mut().unwrap().summary.errors = u64::MAX - 1;
+    let out = screen(&app, 54, 17);
+    assert!(out
+        .lines()
+        .any(|l| l.contains("Errors") && l.contains("+1") && l.contains("<0.1%")));
+    app.key(key(Char('s')));
+    assert!(screen(&app, 54, 17)
+        .lines()
+        .any(|l| l.contains("Errors") && l.contains("-1")));
+}
+
+#[test]
+fn comparison_resets_an_empty_filter_and_labels_the_current_file_even_when_narrow() {
+    let dir = sample_dir();
+    let mut app = App::new(Lang::En, dir.clone());
+    for code in [Char('c'), Enter, Char('/')] {
+        app.key(key(code));
+    }
+    app.paste("missing");
+    let page = screen(&app, 54, 17);
+    assert!(page.contains("No matching files") && page.contains("Clear filter"));
+    app.key(key(Enter));
+    assert_eq!(app.picker.as_ref().unwrap().len(), 3);
+    app.key(key(Esc));
+    let files = screen(&app, 54, 17);
+    assert!(files.contains("Current") && files.contains("Compare") && files.contains("Back"));
+    app.key(key(Esc));
+    assert!(screen(&app, 54, 17).contains("1/2"));
+    remove_samples(dir);
 }

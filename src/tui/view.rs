@@ -1,6 +1,7 @@
 //! Shared terminal drawing primitives. Mouse targets use the exact rectangles drawn.
 mod dashboard;
 mod files;
+mod highlights;
 mod welcome;
 
 use std::path::Path;
@@ -17,7 +18,7 @@ use ratatui::Frame;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::app::{App, Notice};
-use super::picker::Picker;
+use super::picker::{Picker, Purpose};
 use super::report::{Report, Source, Summary};
 use super::Lang;
 
@@ -128,6 +129,14 @@ fn name(path: &Path, width: u16) -> String {
         &path.file_name().unwrap_or_default().to_string_lossy(),
         width as usize,
     )
+}
+
+fn report_name(report: &Report, lang: Lang, width: u16) -> String {
+    match &report.source {
+        Source::File(p) => name(p, width),
+        Source::ExampleA => lang.t("示例 A", "Sample A").to_owned(),
+        Source::ExampleB => lang.t("示例 B", "Sample B").to_owned(),
+    }
 }
 
 fn number(n: i128, width: u16, signed: bool) -> String {
@@ -317,7 +326,7 @@ pub(super) fn render(frame: &mut Frame, app: &App, targets: &mut Targets) {
     } else if let Some(current) = &app.current {
         dashboard::draw(&mut ui, body, app, current);
     } else {
-        welcome::draw(&mut ui, body, app.home_index);
+        welcome::draw(&mut ui, body, app);
     }
     footer(&mut ui, row(page, page.height - 1), app);
     if let Some(notice) = &app.notice {
@@ -336,6 +345,44 @@ pub(super) fn render(frame: &mut Frame, app: &App, targets: &mut Targets) {
                 .to_owned(),
                 GOLD,
             ),
+            Notice::Duplicate => (
+                lang.t(
+                    "已选为当前摘要，请另选一份作为基准",
+                    "Already selected. Choose a different baseline.",
+                )
+                .into(),
+                GOLD,
+            ),
+            Notice::NeedPath => (
+                lang.t("请输入文件或目录路径", "Enter a file or folder path")
+                    .into(),
+                GOLD,
+            ),
+            Notice::BadPaste => (
+                lang.t(
+                    "输入过长或包含换行，请只填一个路径",
+                    "Too long or multiline. Enter one path.",
+                )
+                .into(),
+                GOLD,
+            ),
+            Notice::Removed => {
+                ui.bind(row(page, page.height - 2), KeyCode::Char('u'));
+                (
+                    lang.t("已移除基准    U 撤销", "Baseline removed    U Undo")
+                        .into(),
+                    GOLD,
+                )
+            }
+            Notice::Restored => (lang.t("已恢复基准摘要", "Baseline restored").into(), GREEN),
+            Notice::AtHome => (
+                lang.t(
+                    "已在首页，选中「退出」或按 Q 退出",
+                    "Already home. Select Quit or press Q to exit.",
+                )
+                .into(),
+                MUTED,
+            ),
         };
         ui.center(row(page, page.height - 2), s.fg(color).bold());
     }
@@ -345,6 +392,9 @@ pub(super) fn render(frame: &mut Frame, app: &App, targets: &mut Targets) {
     } else if app.detail {
         ui.backdrop(canvas);
         dashboard::inspect(&mut ui, canvas, app);
+    } else if let Some(index) = app.menu {
+        ui.backdrop(canvas);
+        welcome::actions(&mut ui, canvas, app, index);
     }
     if app.light {
         apply_light_theme(ui.frame);
@@ -391,12 +441,16 @@ fn header(ui: &mut Ui, area: Rect, app: &App) {
     if let Some(p) = &app.picker {
         ui.line(area, brand);
         ui.line(
-            slice(area, 14, 24),
-            if p.baseline {
-                t("选择基准摘要", "Choose a baseline").fg(VIOLET).bold()
-            } else {
-                t("打开摘要", "Open a summary").fg(CYAN).bold()
-            },
+            slice(area, 14, 26),
+            match p.purpose {
+                Purpose::Open => t("打开摘要", "Open a summary").fg(CYAN),
+                Purpose::Current => t("1/2  选择当前摘要", "1/2  Choose current file").fg(CYAN),
+                Purpose::Second { .. } => {
+                    t("2/2  选择基准摘要", "2/2  Choose a baseline").fg(VIOLET)
+                }
+                Purpose::Baseline(_) => t("选择基准摘要", "Choose a baseline").fg(VIOLET),
+            }
+            .bold(),
         );
     } else if app.current.is_some() {
         ui.line(area, brand);
@@ -424,13 +478,13 @@ fn header(ui: &mut Ui, area: Rect, app: &App) {
             );
         }
     } else {
-        ui.line(
-            area,
-            Line::from(vec![
-                " ● ".fg(GREEN),
-                t("本地只读", "Local · read only").fg(MUTED),
-            ]),
-        );
+        ui.line(area, brand);
+        if area.width >= 66 {
+            ui.line(
+                slice(area, 15, 18),
+                t("● 本地只读", "● Read only").fg(GREEN),
+            );
+        }
     }
 }
 
@@ -439,43 +493,81 @@ fn footer(ui: &mut Ui, area: Rect, app: &App) {
     let t = |zh, en| app.lang.t(zh, en);
     let mut keys: Vec<(&str, &str, KeyCode)> = Vec::new();
     if let Some(p) = &app.picker {
-        keys.push(("Enter", t("打开", "Open"), Enter));
-        if p.typing() {
+        let primary = if p.input.is_none() && p.len() == 0 {
             if p.filter.is_some() {
+                t("清空", "Clear")
+            } else {
+                t("路径", "Path")
+            }
+        } else if p.input.is_none() && p.entry(p.selected).is_some_and(|item| item.is_dir) {
+            t("进入", "Folder")
+        } else {
+            match p.purpose {
+                Purpose::Current => t("下一步", "Next"),
+                Purpose::Second { .. } | Purpose::Baseline(_) => t("对比", "Compare"),
+                Purpose::Open => t("打开", "Open"),
+            }
+        };
+        keys.push(("Enter", primary, Enter));
+        if p.typing() {
+            if p.filter.is_some() && p.len() > 0 {
                 keys.push(("↑↓", t("选择", "Move"), Down));
             }
-            keys.push(("^U", t("清空", "Clear"), Char('\u{15}')));
+            if p.input.is_some() || p.len() > 0 {
+                keys.push(("^U", t("清空", "Clear"), Char('\u{15}')));
+            }
             keys.push(("Esc", t("取消", "Cancel"), Esc));
         } else {
-            keys.extend([
-                ("/", t("筛选", "Filter"), Char('/')),
-                ("P", t("路径", "Path"), Char('p')),
-                ("←", t("上级", "Up"), Left),
-                ("Esc", t("返回", "Back"), Esc),
-            ]);
+            if p.len() > 0 {
+                if area.width >= 65 {
+                    keys.push(("↑↓", t("选择", "Move"), Down));
+                }
+                keys.extend([
+                    ("/", t("筛选", "Filter"), Char('/')),
+                    ("P", t("输入路径", "Type path"), Char('p')),
+                ]);
+            } else {
+                keys.push(("←", t("上级", "Up"), Left));
+                keys.push(("R", t("刷新", "Reload"), Char('r')));
+            }
+            let back = if matches!(p.purpose, Purpose::Second { .. }) && area.width >= 64 {
+                t("上一步", "Previous")
+            } else {
+                t("返回", "Back")
+            };
+            keys.push(("Esc", back, Esc));
         }
     } else if app.current.is_some() {
+        if area.width >= 66 {
+            keys.push(("↑↓", t("指标", "Move"), Down));
+        }
         keys.extend([
-            ("O", t("打开", "Open"), Char('o')),
-            ("C", t("对比", "Compare"), Char('c')),
+            ("Enter", t("详情", "Inspect"), Enter),
+            (
+                t("空格", "Space"),
+                if area.width >= 66 {
+                    t("更多操作", "Actions")
+                } else {
+                    t("操作", "Menu")
+                },
+                Char(' '),
+            ),
+            ("Esc", t("首页", "Home"), Esc),
+            ("Q", t("退出", "Quit"), Char('q')),
         ]);
-        if app.baseline.is_some() {
-            keys.extend([
-                ("S", t("交换", "Swap"), Char('s')),
-                ("X", t("移除", "Clear"), Char('x')),
-            ]);
-        }
-        if area.width >= 76 || app.baseline.is_none() {
-            keys.push(("R", t("刷新", "Reload"), Char('r')));
-        }
-        if area.width >= 70 {
-            keys.push(("Esc", t("首页", "Home"), Esc));
-        }
-        keys.push(("Q", t("退出", "Quit"), Char('q')));
     } else {
         keys.extend([
             ("↑↓", t("选择", "Move"), Down),
             ("Enter", t("确认", "Select"), Enter),
+            (
+                "P",
+                if area.width >= 64 {
+                    t("输入路径", "Type path")
+                } else {
+                    t("路径", "Path")
+                },
+                Char('p'),
+            ),
             ("?", t("帮助", "Help"), Char('?')),
             ("Q", t("退出", "Quit"), Char('q')),
         ]);

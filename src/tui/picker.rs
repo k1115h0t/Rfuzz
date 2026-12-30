@@ -1,10 +1,37 @@
+use ratatui::crossterm::event::KeyCode;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::report::{check_path, Issue, Report, Summary};
 
 const MAX_ENTRIES: usize = 4096;
-const MAX_INPUT: usize = 4096;
+pub(super) const MAX_INPUT: usize = 4096;
+
+// A two-file comparison is staged until the baseline is confirmed. Keep the
+// original picker so Back also restores its folder, filter and selection.
+pub(super) enum Purpose {
+    Open,
+    Current,
+    Second {
+        current: Box<Report>,
+        first: Box<Picker>,
+    },
+    Baseline(Option<PathBuf>),
+}
+
+impl Purpose {
+    pub fn is_baseline(&self) -> bool {
+        matches!(self, Self::Baseline(_) | Self::Second { .. })
+    }
+
+    pub fn current_path(&self) -> Option<&Path> {
+        match self {
+            Self::Second { current, .. } => current.path(),
+            Self::Baseline(path) => path.as_deref(),
+            _ => None,
+        }
+    }
+}
 
 pub(super) struct Picker {
     pub dir: PathBuf,
@@ -12,9 +39,11 @@ pub(super) struct Picker {
     pub selected: usize,
     pub truncated: bool,
     pub input: Option<String>,
-    pub baseline: bool,
+    pub direct: bool,
+    pub purpose: Purpose,
     pub preview: Option<Result<Summary, Issue>>,
     pub filter: Option<String>,
+    pub cursor: usize,
     matches: Vec<usize>,
 }
 
@@ -24,16 +53,18 @@ pub(super) struct Entry {
 }
 
 impl Picker {
-    pub fn new(dir: PathBuf, baseline: bool) -> Self {
+    pub fn new(dir: PathBuf, purpose: Purpose) -> Self {
         Self {
             dir,
             entries: vec![],
             selected: 0,
             truncated: false,
             input: None,
-            baseline,
+            direct: false,
+            purpose,
             preview: None,
             filter: None,
+            cursor: 0,
             matches: Vec::new(),
         }
     }
@@ -82,11 +113,23 @@ impl Picker {
                 })
             })
             .unwrap_or(0);
+        if let Some(current) = self.purpose.current_path() {
+            if entries
+                .get(self.selected)
+                .is_some_and(|e| e.path == current)
+            {
+                if let Some(i) = entries.iter().position(|e| !e.is_dir && e.path != current) {
+                    self.selected = i;
+                }
+            }
+        }
         self.dir = dir.to_owned();
         self.entries = entries;
         self.truncated = truncated;
         self.input = None;
+        self.direct = false;
         self.filter = None;
+        self.cursor = 0;
         self.matches.clear();
         self.load_preview();
         Ok(())
@@ -122,6 +165,7 @@ impl Picker {
             }
         }
         self.filter = query;
+        self.cursor = self.filter.as_ref().map_or(0, |s| self.cursor.min(s.len()));
         self.selected = (0..self.len())
             .find(|&i| self.entry(i).is_some_and(|e| Some(&e.path) == old.as_ref()))
             .unwrap_or(0);
@@ -158,18 +202,61 @@ impl Picker {
         self.entry(self.selected).map(|e| e.path.clone())
     }
 
-    pub fn type_text(&mut self, text: &str) {
+    pub fn type_text(&mut self, text: &str) -> bool {
         if text.chars().any(char::is_control) {
-            return;
+            return false;
         }
-        if let Some(input) = self
-            .input
-            .as_mut()
-            .filter(|s| s.len() + text.len() <= MAX_INPUT)
-        {
-            input.push_str(text);
-        } else if let Some(query) = self.filter.as_ref().filter(|s| s.len() + text.len() <= 256) {
-            self.set_filter(Some(format!("{query}{text}")));
+        let limit = if self.filter.is_some() {
+            256
+        } else {
+            MAX_INPUT
+        };
+        let Some(value) = self.input.as_mut().or(self.filter.as_mut()) else {
+            return false;
+        };
+        if value.len() + text.len() > limit {
+            return false;
+        }
+        value.insert_str(self.cursor, text);
+        self.cursor += text.len();
+        if self.filter.is_some() {
+            self.set_filter(self.filter.clone());
+        }
+        true
+    }
+
+    pub fn edit(&mut self, key: KeyCode) {
+        use KeyCode::*;
+        let Some(value) = self.input.as_mut().or(self.filter.as_mut()) else {
+            return;
+        };
+        let previous = value[..self.cursor]
+            .char_indices()
+            .next_back()
+            .map_or(0, |(i, _)| i);
+        let next = self.cursor
+            + value[self.cursor..]
+                .chars()
+                .next()
+                .map_or(0, char::len_utf8);
+        match key {
+            Left => self.cursor = previous,
+            Right => self.cursor = next,
+            Home => self.cursor = 0,
+            End => self.cursor = value.len(),
+            Backspace => {
+                value.replace_range(previous..self.cursor, "");
+                self.cursor = previous;
+            }
+            Delete => value.replace_range(self.cursor..next, ""),
+            Char('u' | 'U') => {
+                value.clear();
+                self.cursor = 0;
+            }
+            _ => return,
+        }
+        if self.filter.is_some() && !matches!(key, Left | Right | Home | End) {
+            self.set_filter(self.filter.clone());
         }
     }
 
@@ -189,7 +276,7 @@ mod tests {
 
     #[test]
     fn accepts_quoted_paths_with_spaces_and_non_ascii_characters() {
-        let mut picker = Picker::new(PathBuf::from("data"), false);
+        let mut picker = Picker::new(PathBuf::from("data"), Purpose::Open);
         picker.input = Some(String::new());
         picker.type_text("\"测试 1.JSON\"");
         picker.type_text("\nq");
@@ -202,7 +289,7 @@ mod tests {
 
     #[test]
     fn navigation_is_bounded_even_when_empty() {
-        let mut picker = Picker::new(PathBuf::from("."), false);
+        let mut picker = Picker::new(PathBuf::from("."), Purpose::Open);
         picker.move_by(isize::MAX);
         assert!(picker.choice().is_none());
         picker.entries.push(Entry {

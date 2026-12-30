@@ -45,6 +45,13 @@ pub(super) struct Report {
 }
 
 impl Report {
+    pub fn path(&self) -> Option<&Path> {
+        match &self.source {
+            Source::File(path) => Some(path),
+            _ => None,
+        }
+    }
+
     pub fn open(path: PathBuf) -> Result<Self, Issue> {
         check_path(&path)?;
         let meta = fs::symlink_metadata(&path)?;

@@ -1,5 +1,6 @@
 //! An offline, read-only viewer. Its argument parser is separate from the CLI.
 mod app;
+mod input;
 #[cfg(test)]
 mod interaction;
 mod picker;
@@ -13,8 +14,8 @@ use std::path::PathBuf;
 use anyhow::{bail, Result};
 use clap::{Parser, ValueEnum};
 use ratatui::crossterm::event::{
-    self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-    Event, KeyEventKind, MouseEventKind,
+    DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event,
+    KeyEventKind, MouseEventKind,
 };
 use ratatui::crossterm::execute;
 
@@ -142,11 +143,13 @@ fn run_terminal(app: &mut App) -> io::Result<()> {
     let _input = InputGuard;
     execute!(io::stdout(), EnableBracketedPaste, EnableMouseCapture)?;
     let mut targets = view::Targets::default();
+    let mut input = input::Input::default();
     loop {
         terminal.draw(|frame| view::render(frame, app, &mut targets))?;
         // Moving the pointer over the terminal should not redraw a static report.
         loop {
-            let quit = match event::read()? {
+            let typing = app.picker.as_ref().is_some_and(picker::Picker::typing);
+            let quit = match input.read(typing)? {
                 Event::Key(key) if key.kind != KeyEventKind::Release => app.key(key),
                 Event::Mouse(mouse)
                     if matches!(
