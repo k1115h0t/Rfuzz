@@ -1,5 +1,6 @@
 use std::fs::File;
-use std::io::{self, BufRead, BufReader};
+use std::io::{self, BufRead, BufReader, Cursor};
+use std::sync::Arc;
 
 use anyhow::{anyhow, Context, Result};
 
@@ -13,6 +14,7 @@ pub struct WordlistSpec {
 pub enum WordlistSource {
     Path(String),
     Stdin,
+    Inline(Arc<Vec<String>>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,6 +54,10 @@ impl WordlistSpec {
                 read_lines(BufReader::new(file), options)?
             }
             WordlistSource::Stdin => read_lines(BufReader::new(io::stdin()), options)?,
+            WordlistSource::Inline(lines) => {
+                let joined = lines.join("\n");
+                read_lines(Cursor::new(joined), options)?
+            }
         };
         Ok(WordlistData {
             keyword: self.keyword.clone(),

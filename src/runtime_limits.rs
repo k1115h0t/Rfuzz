@@ -76,31 +76,42 @@ impl FdLimitPlan {
     }
 }
 
-pub fn apply_startup_limits(config: &mut Config) {
-    let Some(soft_limit) = current_fd_soft_limit() else {
-        return;
-    };
-    let plan = FdLimitPlan::from_config(config, soft_limit);
-    config.execution.concurrency = plan.effective_concurrency;
-    print_fd_limit_hint(plan);
+pub fn estimate_fd_plan(config: &Config) -> Option<FdLimitPlan> {
+    let soft_limit = current_fd_soft_limit()?;
+    Some(FdLimitPlan::from_config(config, soft_limit))
 }
 
-fn print_fd_limit_hint(plan: FdLimitPlan) {
+pub fn format_fd_limit_hint(plan: FdLimitPlan) -> (bool, String) {
     if plan.adjusted() || plan.soft_limit_insufficient() {
-        eprintln!(
-            " WARN fd-limit: 当前 ulimit -n={}，当前参数估算至少需要 {}。已请求 -t={}，实际 -t={}。请在启动前执行：ulimit -n {}，或降低 -t/-rate，或关闭 keepalive。",
-            plan.soft_limit,
-            plan.required_soft_limit,
-            plan.requested_concurrency,
-            plan.effective_concurrency,
-            plan.required_soft_limit
-        );
+        (
+            true,
+            format!(
+                " WARN fd-limit: 当前 ulimit -n={}，当前参数估算至少需要 {}。已请求 -t={}，实际 -t={}。请在启动前执行：ulimit -n {}，或降低 -t/-rate，或关闭 keepalive。",
+                plan.soft_limit,
+                plan.required_soft_limit,
+                plan.requested_concurrency,
+                plan.effective_concurrency,
+                plan.required_soft_limit
+            ),
+        )
     } else {
-        eprintln!(
-            "# fd-limit: 当前 ulimit -n={}，当前参数估算至少需要 {}，-t={}，OK",
-            plan.soft_limit, plan.required_soft_limit, plan.effective_concurrency
-        );
+        (
+            false,
+            format!(
+                "# fd-limit: 当前 ulimit -n={}，当前参数估算至少需要 {}，-t={}，OK",
+                plan.soft_limit, plan.required_soft_limit, plan.effective_concurrency
+            ),
+        )
     }
+}
+
+pub fn apply_startup_limits(config: &mut Config) {
+    let Some(plan) = estimate_fd_plan(config) else {
+        return;
+    };
+    config.execution.concurrency = plan.effective_concurrency;
+    let (_, message) = format_fd_limit_hint(plan);
+    eprintln!("{message}");
 }
 
 fn estimate_keepalive_target_fds(config: &Config) -> usize {

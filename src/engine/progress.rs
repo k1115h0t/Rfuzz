@@ -65,6 +65,33 @@ impl ErrorCounts {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClusterEntry {
+    pub status: u16,
+    pub size: usize,
+    pub words: usize,
+    pub lines: usize,
+    pub body_hash: u64,
+    pub count: usize,
+    pub matched_count: usize,
+    pub example: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct LiveMetrics {
+    pub status_buckets: [usize; 4],
+    pub recent_rates: Vec<u64>,
+    pub clusters: Vec<ClusterEntry>,
+    pub stopped_scopes: usize,
+}
+
+#[derive(Debug, Clone)]
+struct ClusterStat {
+    count: usize,
+    matched_count: usize,
+    example: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ResponseSignatureCount {
     pub status: u16,
@@ -125,7 +152,10 @@ pub struct ProgressState {
     errors: usize,
     skipped: usize,
     error_counts: ErrorCounts,
-    signature_counts: BTreeMap<ResponseSignatureKey, usize>,
+    signature_counts: BTreeMap<ResponseSignatureKey, ClusterStat>,
+    status_buckets: [usize; 4],
+    sec_buckets: VecDeque<(u64, u64)>,
+    stopped_scopes: usize,
     stop_on_match_triggered: bool,
     samples: VecDeque<ProgressSample>,
 }
@@ -141,8 +171,28 @@ impl ProgressState {
             skipped: 0,
             error_counts: ErrorCounts::default(),
             signature_counts: BTreeMap::new(),
+            status_buckets: [0; 4],
+            sec_buckets: VecDeque::new(),
+            stopped_scopes: 0,
             stop_on_match_triggered: false,
             samples: VecDeque::new(),
+        }
+    }
+
+    pub fn set_total(&mut self, total: usize) {
+        self.total = total;
+    }
+
+    fn bump_second(&mut self, elapsed_secs: u64, delta: u64) {
+        if let Some((sec, count)) = self.sec_buckets.back_mut() {
+            if *sec == elapsed_secs {
+                *count = count.saturating_add(delta);
+                return;
+            }
+        }
+        self.sec_buckets.push_back((elapsed_secs, delta));
+        while self.sec_buckets.len() > 65 {
+            self.sec_buckets.pop_front();
         }
     }
 
@@ -155,11 +205,40 @@ impl ProgressState {
     }
 
     pub fn record_response_signature(&mut self, matched: bool, signature: &ResponseSignature) {
+        self.record_response_with_example(matched, signature, "", 0);
+    }
+
+    pub fn record_response_with_example(
+        &mut self,
+        matched: bool,
+        signature: &ResponseSignature,
+        example: &str,
+        elapsed_secs: u64,
+    ) {
         self.record_response(matched, signature.elapsed_ms);
-        *self
+        self.bump_second(elapsed_secs, 1);
+        match signature.status {
+            200..=299 => self.status_buckets[0] += 1,
+            300..=399 => self.status_buckets[1] += 1,
+            400..=499 => self.status_buckets[2] += 1,
+            500..=599 => self.status_buckets[3] += 1,
+            _ => {}
+        }
+        let entry = self
             .signature_counts
             .entry(ResponseSignatureKey::from(signature))
-            .or_default() += 1;
+            .or_insert_with(|| ClusterStat {
+                count: 0,
+                matched_count: 0,
+                example: example.to_string(),
+            });
+        entry.count += 1;
+        if matched {
+            entry.matched_count += 1;
+        }
+        if entry.example.is_empty() && !example.is_empty() {
+            entry.example = example.to_string();
+        }
     }
 
     pub fn record_error(&mut self, kind: ErrorKind, _elapsed_ms: u128) {
@@ -169,6 +248,11 @@ impl ProgressState {
         self.error_counts.record(kind);
     }
 
+    pub fn record_error_at(&mut self, kind: ErrorKind, elapsed_ms: u128, elapsed_secs: u64) {
+        self.record_error(kind, elapsed_ms);
+        self.bump_second(elapsed_secs, 1);
+    }
+
     pub fn record_skipped_by(&mut self, count: usize) {
         self.completed += count;
         self.skipped += count;
@@ -176,6 +260,51 @@ impl ProgressState {
 
     pub fn record_stop_triggered(&mut self) {
         self.stop_on_match_triggered = true;
+    }
+
+    pub fn record_scope_stopped(&mut self) {
+        self.stop_on_match_triggered = true;
+        self.stopped_scopes += 1;
+    }
+
+    pub fn live_metrics(&self, now_sec: u64, cluster_limit: usize) -> LiveMetrics {
+        let start_sec = now_sec.saturating_sub(59);
+        let mut recent_rates = Vec::with_capacity(60);
+        for sec in start_sec..=now_sec {
+            let val = self
+                .sec_buckets
+                .iter()
+                .find(|(s, _)| *s == sec)
+                .map(|(_, c)| *c)
+                .unwrap_or(0);
+            recent_rates.push(val);
+        }
+        let mut clusters: Vec<ClusterEntry> = self
+            .signature_counts
+            .iter()
+            .map(|(key, stat)| ClusterEntry {
+                status: key.status,
+                size: key.size,
+                words: key.words,
+                lines: key.lines,
+                body_hash: key.body_hash,
+                count: stat.count,
+                matched_count: stat.matched_count,
+                example: stat.example.clone(),
+            })
+            .collect();
+        clusters.sort_by(|a, b| {
+            b.count
+                .cmp(&a.count)
+                .then_with(|| (a.status, a.size, a.words, a.lines).cmp(&(b.status, b.size, b.words, b.lines)))
+        });
+        clusters.truncate(cluster_limit);
+        LiveMetrics {
+            status_buckets: self.status_buckets,
+            recent_rates,
+            clusters,
+            stopped_scopes: self.stopped_scopes,
+        }
     }
 
     pub fn snapshot(&mut self, elapsed_secs: f64) -> ProgressSnapshot {
@@ -201,13 +330,13 @@ impl ProgressState {
         let mut counts = self
             .signature_counts
             .iter()
-            .map(|(key, count)| ResponseSignatureCount {
+            .map(|(key, stat)| ResponseSignatureCount {
                 status: key.status,
                 size: key.size,
                 words: key.words,
                 lines: key.lines,
                 body_hash: key.body_hash,
-                count: *count,
+                count: stat.count,
             })
             .collect::<Vec<_>>();
         counts.sort_by(|left, right| {
@@ -458,12 +587,35 @@ impl ProgressReporter {
         reporter
     }
 
+    pub fn set_total(&self, total: usize) {
+        if let Some(bar) = &self.inner.bar {
+            bar.set_length(total as u64);
+        }
+        self.update(|state| state.set_total(total));
+    }
+
+    pub fn elapsed(&self) -> Duration {
+        self.inner.started.elapsed()
+    }
+
     pub fn record_response_signature(&self, matched: bool, signature: &ResponseSignature) {
-        self.update(|state| state.record_response_signature(matched, signature));
+        let sec = self.inner.started.elapsed().as_secs();
+        self.update(|state| state.record_response_with_example(matched, signature, "", sec));
+    }
+
+    pub fn record_response_with_example(
+        &self,
+        matched: bool,
+        signature: &ResponseSignature,
+        example: &str,
+    ) {
+        let sec = self.inner.started.elapsed().as_secs();
+        self.update(|state| state.record_response_with_example(matched, signature, example, sec));
     }
 
     pub fn record_error(&self, kind: ErrorKind, elapsed_ms: u128) {
-        self.update(|state| state.record_error(kind, elapsed_ms));
+        let sec = self.inner.started.elapsed().as_secs();
+        self.update(|state| state.record_error_at(kind, elapsed_ms, sec));
     }
 
     pub fn record_skipped_by(&self, count: usize) {
@@ -472,6 +624,15 @@ impl ProgressReporter {
 
     pub fn record_stop_triggered(&self) {
         self.update(|state| state.record_stop_triggered());
+    }
+
+    pub fn record_scope_stopped(&self) {
+        self.update(|state| state.record_scope_stopped());
+    }
+
+    pub fn live_metrics(&self, cluster_limit: usize) -> LiveMetrics {
+        let state = self.inner.state.lock().expect("progress state poisoned");
+        state.live_metrics(self.inner.started.elapsed().as_secs(), cluster_limit)
     }
 
     pub fn line_writer(&self) -> Box<dyn Write + Send> {

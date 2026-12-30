@@ -8,6 +8,7 @@ use tokio::task::JoinSet;
 use crate::config::Config;
 use crate::engine::progress::PrecheckProgressReporter;
 use crate::engine::rate_limiter::RateLimiter;
+use crate::engine::run_api::{EngineEvent, EventSink, LogLevel, RunControl};
 use crate::http::request::normalize_url;
 use crate::input::encoder::EncoderSet;
 use crate::input::modes::InputCase;
@@ -64,6 +65,18 @@ pub async fn run(
     client: Client,
     limiter: RateLimiter,
 ) -> Result<Option<Arc<PrecheckSkipper>>> {
+    run_with_hooks(config, wordlists, client, limiter, None, None, false).await
+}
+
+pub async fn run_with_hooks(
+    config: &Config,
+    wordlists: &[WordlistData],
+    client: Client,
+    limiter: RateLimiter,
+    control: Option<&RunControl>,
+    sink: Option<&Arc<dyn EventSink>>,
+    quiet: bool,
+) -> Result<Option<Arc<PrecheckSkipper>>> {
     if !config.precheck.enabled {
         return Ok(None);
     }
@@ -77,7 +90,9 @@ pub async fn run(
         return Ok(None);
     }
 
-    let failed_values = run_url_precheck(config, wordlists, wordlist, &client, limiter).await?;
+    let failed_values =
+        run_url_precheck(config, wordlists, wordlist, &client, limiter, control, sink, quiet)
+            .await?;
     if failed_values.is_empty() || config.precheck.report_only {
         Ok(None)
     } else {
@@ -85,12 +100,16 @@ pub async fn run(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_url_precheck(
     config: &Config,
     wordlists: &[WordlistData],
     wordlist: &WordlistData,
     client: &Client,
     limiter: RateLimiter,
+    control: Option<&RunControl>,
+    sink: Option<&Arc<dyn EventSink>>,
+    quiet: bool,
 ) -> Result<HashSet<String>> {
     let key = &wordlist.keyword;
     let mut failed_values = HashSet::new();
@@ -113,20 +132,44 @@ async fn run_url_precheck(
     });
     let attempts = config.precheck.attempts.max(1);
     let mut pending_values = unique_precheck_values(&wordlist.values);
-    let mut progress = PrecheckProgressReporter::new(config.output.progress);
+    let mut progress = PrecheckProgressReporter::new(config.output.progress && !quiet);
 
     for attempt in 1..=attempts {
-        if pending_values.is_empty() {
+        if pending_values.is_empty() || control.is_some_and(RunControl::stop_requested) {
             break;
         }
 
         let mut join_set = JoinSet::new();
         let round_values = std::mem::take(&mut pending_values);
-        progress.start_round(attempt, attempts, round_values.len());
+        let round_total = round_values.len();
+        let mut round_done = 0usize;
+        let mut round_reachable = 0usize;
+        progress.start_round(attempt, attempts, round_total);
+        if let Some(sink) = sink {
+            sink.send(EngineEvent::Precheck {
+                round: attempt,
+                rounds: attempts,
+                done: 0,
+                total: round_total,
+                reachable: 0,
+            });
+        }
         let mut values = round_values.iter().cloned();
         let mut round_failures: HashMap<String, Vec<String>> = HashMap::new();
 
-        while join_set.len() < config.execution.concurrency {
+        loop {
+            let max_conc = control
+                .map(RunControl::concurrency)
+                .unwrap_or(config.execution.concurrency);
+            if join_set.len() >= max_conc {
+                break;
+            }
+            if let Some(ctrl) = control {
+                ctrl.wait_if_paused().await;
+                if ctrl.stop_requested() {
+                    break;
+                }
+            }
             let Some(value) = values.next() else {
                 break;
             };
@@ -135,11 +178,40 @@ async fn run_url_precheck(
 
         while let Some(result) = join_set.join_next().await {
             let result = result??;
-            progress.record_probe(result.is_none());
+            let ok = result.is_none();
+            round_done += 1;
+            if ok {
+                round_reachable += 1;
+            }
+            progress.record_probe(ok);
+            if let Some(sink) = sink {
+                sink.send(EngineEvent::Precheck {
+                    round: attempt,
+                    rounds: attempts,
+                    done: round_done,
+                    total: round_total,
+                    reachable: round_reachable,
+                });
+            }
             if let Some((value, failures)) = result {
                 round_failures.insert(value, failures);
             }
-            if let Some(value) = values.next() {
+            loop {
+                let max_conc = control
+                    .map(RunControl::concurrency)
+                    .unwrap_or(config.execution.concurrency);
+                if join_set.len() >= max_conc {
+                    break;
+                }
+                if let Some(ctrl) = control {
+                    ctrl.wait_if_paused().await;
+                    if ctrl.stop_requested() {
+                        break;
+                    }
+                }
+                let Some(value) = values.next() else {
+                    break;
+                };
                 spawn_precheck_case(&mut join_set, context.clone(), value);
             }
         }
@@ -161,7 +233,15 @@ async fn run_url_precheck(
 
     progress.finish();
     for (value, failures) in final_failures {
-        eprintln!("PRECHECK ERROR {}={} {}", key, value, failures.join("; "));
+        let line = format!("PRECHECK ERROR {}={} {}", key, value, failures.join("; "));
+        if let Some(sink) = sink {
+            sink.send(EngineEvent::Log {
+                level: LogLevel::Warn,
+                message: line,
+            });
+        } else if !quiet {
+            eprintln!("{line}");
+        }
     }
 
     Ok(failed_values)

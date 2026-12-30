@@ -39,8 +39,35 @@ pub async fn execute_case(
     response_need: ResponseNeed,
     input: InputCase,
 ) -> std::result::Result<WorkerResult, WorkerError> {
+    execute_case_with_global(
+        client,
+        request_config,
+        limiter,
+        None,
+        delay,
+        encoders,
+        response_need,
+        input,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn execute_case_with_global(
+    client: Client,
+    request_config: Arc<RequestConfig>,
+    limiter: RateLimiter,
+    global_limiter: Option<RateLimiter>,
+    delay: DelayConfig,
+    encoders: Arc<EncoderSet>,
+    response_need: ResponseNeed,
+    input: InputCase,
+) -> std::result::Result<WorkerResult, WorkerError> {
     delay.wait().await;
     limiter.wait().await;
+    if let Some(global) = global_limiter {
+        global.wait().await;
+    }
     let render_values = encoders.apply_to_map(&input.values);
     let rendered = match RenderedRequest::from_config(request_config.as_ref(), &render_values) {
         Ok(rendered) => rendered,

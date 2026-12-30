@@ -501,7 +501,7 @@ pub fn parse() -> Cli {
     Cli::parse_from(normalize_ffuf_style_args(std::env::args()))
 }
 
-fn normalize_ffuf_style_args<I>(args: I) -> Vec<String>
+pub(crate) fn normalize_ffuf_style_args<I>(args: I) -> Vec<String>
 where
     I: IntoIterator<Item = String>,
 {

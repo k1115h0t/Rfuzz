@@ -66,6 +66,32 @@ pub trait ResultWriter: Send {
     }
 }
 
+pub struct NullResultWriter;
+
+impl ResultWriter for NullResultWriter {
+    fn write_record(&mut self, _record: &OutputRecord, _raw: Option<&RawExchange>) -> Result<()> {
+        Ok(())
+    }
+}
+
+pub fn build_quiet_writer(config: &OutputConfig) -> Result<Box<dyn ResultWriter>> {
+    if config.path.is_none() {
+        return Ok(Box::new(NullResultWriter));
+    }
+    Ok(match config.format {
+        OutputFormat::Console => Box::new(console::ConsoleWriter::new(
+            open_text_writer(config.path.as_deref())?,
+            config.silent,
+        )),
+        OutputFormat::Jsonl => Box::new(jsonl::JsonlWriter::new(open_text_writer(
+            config.path.as_deref(),
+        )?)),
+        OutputFormat::Csv => Box::new(csv::CsvResultWriter::new(open_text_writer(
+            config.path.as_deref(),
+        )?)),
+    })
+}
+
 pub fn build_writer(
     config: &OutputConfig,
     mirror_writer: Option<Box<dyn Write + Send>>,
