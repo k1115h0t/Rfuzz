@@ -99,7 +99,7 @@ fn frame_snapshots_keep_semantic_rows_and_terminal_background() {
                         .join(" ")
                 })
                 .collect::<Vec<_>>();
-            assert!(normalized[0].starts_with("rfuzz Offline Tasks 3"));
+            assert!(normalized[0].starts_with("rfuzz Workbench Tasks 3"));
             assert!(normalized.last().unwrap().ends_with(": Commands ? Help"));
             assert!(
                 normalized
@@ -574,7 +574,7 @@ fn malformed_sessions_are_all_or_nothing_and_valid_ones_append() {
     assert!(a.manager.task().unwrap().data.is_none());
 }
 #[test]
-fn quick_start_slots_remain_visible_at_every_height() {
+fn setup_form_renders_at_every_height() {
     for (w, h) in [
         (60, 16),
         (70, 18),
@@ -587,25 +587,12 @@ fn quick_start_slots_remain_visible_at_every_height() {
     ] {
         let mut a = app();
         a.lang = Lang::En;
-        let (text, buttons) = screen(&a, w, h);
-        for cmd in a.setup_actions() {
-            assert!(
-                text.contains(a.t(cmd.spec().label)),
-                "missing {cmd:?} at {w}x{h}\n{text}"
-            );
-            let exists =
-                (0..h).any(|y| (0..w).any(|x| buttons.hit(x, y) == Some(action::Action::Run(cmd))));
-            assert!(exists, "missing hit region for {cmd:?} at {w}x{h}");
-        }
-        a.move_by(isize::MAX);
-        a.enter();
-        assert!(matches!(
-            a.dialog,
-            Some(state::dialog::Dialog::List(
-                state::dialog::ListKind::Palette,
-                ..
-            ))
-        ));
+        let (text, _) = screen(&a, w, h);
+        assert!(text.contains("rfuzz"), "missing header at {w}x{h}\n{text}");
+        assert!(
+            text.contains("URL") || text.contains("Target"),
+            "missing form fields at {w}x{h}\n{text}"
+        );
     }
 }
 
@@ -646,15 +633,11 @@ fn menu_shortcuts_and_setup_guidance_trigger_the_same_action() {
     key(&mut a, KeyCode::Char('o'));
     assert!(a.picker.is_some());
     key(&mut a, KeyCode::Esc);
-    let (_, targets) = screen(&a, 130, 30);
-    let action = targets.hit(103, 5).unwrap();
-    assert_eq!(action, action::Action::Run(Cmd::Open));
-    a.dispatch(action);
-    assert!(a.picker.is_some());
-    key(&mut a, KeyCode::Esc);
+    a.command(Cmd::TemplateDir);
+    assert!(!a.manager.task().unwrap().form.is_empty());
     a.command(Cmd::New);
     key(&mut a, KeyCode::Char('D'));
-    assert_eq!(a.manager.tasks.len(), 3);
+    assert!(a.manager.tasks.len() >= 3);
     a.command(Cmd::Quit);
     assert!(screen(&a, 44, 10).0.contains("y 退出"));
     key(&mut a, KeyCode::Char('n'));

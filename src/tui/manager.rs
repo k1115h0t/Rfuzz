@@ -2,8 +2,16 @@
 use super::{
     i18n::{self as m, Lang},
     report::Summary,
-    state::task::{Id, Source, Tab, Task},
+    runtime::SharedRuntime,
+    state::{
+        run::{LiveRun, GLOBAL_RAW_BUDGET_BYTES},
+        task::{Id, Source, Tab, Task},
+    },
 };
+use crate::config::Config;
+use crate::engine::progress::ProgressReporter;
+use crate::engine::run_api::{Plan, PlanHosts, RunControl};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use super::state::{overview::Column, playback::Phase};
@@ -78,9 +86,13 @@ impl Manager {
     }
     pub fn available_draft(&self) -> bool {
         self.active.is_some()
-            && self
-                .task()
-                .is_some_and(|t| t.data.is_none() && t.source == Source::Blank)
+            && self.task().is_some_and(|t| {
+                t.data.is_none()
+                    && t.live.is_none()
+                    && t.queued_config.is_none()
+                    && t.source == Source::Blank
+                    && t.form.is_empty()
+            })
     }
     pub fn load(&mut self, source: Source, summary: Summary) {
         if !self.available_draft() {
@@ -97,7 +109,12 @@ impl Manager {
         let mut new = self.fresh();
         if let Some(original) = self.task().filter(|_| clone) {
             new.name = original.copied_name(lang, lang.t(m::COPY));
-            new.source = original.source.clone();
+            new.source = if original.source == Source::Live {
+                Source::Live
+            } else {
+                original.source.clone()
+            };
+            new.form = original.form.clone();
             new.record = original.record;
             new.dirty = true;
             new.log(m::CLONED, false);
@@ -204,6 +221,140 @@ impl Manager {
             false
         }
     }
+    pub fn active_live_count(&self) -> usize {
+        self.tasks
+            .iter()
+            .filter(|t| t.live.as_ref().is_some_and(LiveRun::is_active))
+            .count()
+    }
+
+    pub fn queued_live_count(&self) -> usize {
+        self.tasks
+            .iter()
+            .filter(|t| t.queued_config.is_some())
+            .count()
+    }
+
+    pub fn schedule_live(&mut self, rt: &SharedRuntime) -> Vec<Id> {
+        let mut active = self.active_live_count();
+        let mut started = Vec::new();
+        for task in &mut self.tasks {
+            if active >= self.limit {
+                break;
+            }
+            if let Some(config) = task.queued_config.take() {
+                let control =
+                    RunControl::new(config.execution.concurrency, config.execution.rate_per_sec);
+                let progress = ProgressReporter::new(0, false);
+                task.live = Some(LiveRun::new(
+                    config.clone(),
+                    control.clone(),
+                    progress.clone(),
+                ));
+                task.source = Source::Live;
+                task.tab = Tab::Results;
+                rt.spawn_run(task.id, config, control, progress);
+                started.push(task.id);
+                active += 1;
+            }
+        }
+        started
+    }
+
+    pub fn output_conflict(&self, self_id: Id, cfg: &Config) -> Option<String> {
+        let candidate_paths = collect_output_paths(cfg);
+        if candidate_paths.is_empty() {
+            return None;
+        }
+        for other in &self.tasks {
+            if other.id == self_id || !other.is_live_active() {
+                continue;
+            }
+            let other_cfg = other
+                .live
+                .as_ref()
+                .and_then(|l| l.config.as_ref())
+                .or(other.queued_config.as_ref());
+            if let Some(ocfg) = other_cfg {
+                for p in collect_output_paths(ocfg) {
+                    if candidate_paths.iter().any(|cp| paths_equal(cp, &p)) {
+                        return Some(other.label(Lang::En));
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    pub fn same_host_warning(&self, self_id: Id, plan: &Plan) -> Option<String> {
+        let PlanHosts::Fixed(hosts) = &plan.hosts else {
+            return None;
+        };
+        for other in &self.tasks {
+            if other.id == self_id || !other.is_live_active() {
+                continue;
+            }
+            if let Some(PlanHosts::Fixed(oh)) = other
+                .live
+                .as_ref()
+                .and_then(|l| l.plan.as_ref())
+                .map(|p| &p.hosts)
+            {
+                if hosts.iter().any(|h| oh.contains(h)) {
+                    return Some(other.label(Lang::En));
+                }
+            }
+        }
+        None
+    }
+
+    pub fn total_fd_estimate(&self) -> Option<(usize, usize)> {
+        let mut total_req = 0usize;
+        let mut soft = None;
+        for task in &self.tasks {
+            if !task.is_live_active() {
+                continue;
+            }
+            if let Some(cfg) = task.live.as_ref().and_then(|l| l.config.as_ref()) {
+                if let Some(plan) = crate::runtime_limits::estimate_fd_plan(cfg) {
+                    total_req = total_req.saturating_add(plan.required_soft_limit);
+                    soft = Some(plan.soft_limit);
+                }
+            }
+        }
+        soft.map(|s| (total_req, s))
+    }
+
+    pub fn enforce_raw_budget(&mut self) {
+        let mut total: usize = self
+            .tasks
+            .iter()
+            .filter_map(|t| t.live.as_ref())
+            .map(|l| l.raw_bytes)
+            .sum();
+        if total <= GLOBAL_RAW_BUDGET_BYTES {
+            return;
+        }
+        let mut need = total - GLOBAL_RAW_BUDGET_BYTES;
+        // Evict finished tasks first, then active tasks.
+        for only_finished in [true, false] {
+            for task in &mut self.tasks {
+                if need == 0 {
+                    return;
+                }
+                if let Some(live) = task.live.as_mut() {
+                    if only_finished && live.is_active() {
+                        continue;
+                    }
+                    let freed = live.evict_raw(need);
+                    need = need.saturating_sub(freed);
+                    total = total.saturating_sub(freed);
+                }
+            }
+        }
+        let _ = total;
+    }
+
     pub fn undo(&mut self) {
         if let Some(r) = self.removed.take() {
             let first = r.slots[0].0;
@@ -215,4 +366,26 @@ impl Manager {
             self.schedule();
         }
     }
+}
+
+fn collect_output_paths(cfg: &Config) -> Vec<String> {
+    [
+        cfg.output.path.as_ref(),
+        cfg.output.output_directory.as_ref(),
+        cfg.output.error_log.as_ref(),
+        cfg.output.summary_json.as_ref(),
+    ]
+    .into_iter()
+    .flatten()
+    .cloned()
+    .collect()
+}
+
+fn paths_equal(a: &str, b: &str) -> bool {
+    let pa = Path::new(a);
+    let pb = Path::new(b);
+    pa == pb
+        || pa
+            .canonicalize()
+            .is_ok_and(|ca| pb.canonicalize().is_ok_and(|cb| ca == cb))
 }

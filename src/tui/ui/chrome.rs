@@ -15,18 +15,18 @@ impl Ui<'_, '_> {
         let [stats, actions] = Layout::horizontal([Min(1), Length(right)]).areas(area);
         let mut spans = vec![
             " rfuzz  ".fg(self.th.text).bold(),
-            self.t(m::LOCAL).fg(self.th.dim),
+            self.t(m::LIVE_MODE).fg(self.th.dim),
             format!("   {} {}", self.t(m::TASKS), m.tasks.len()).fg(self.th.text),
         ];
         let playing = m
             .tasks
             .iter()
-            .filter(|t| t.phase() == Some(Phase::Playing))
+            .filter(|t| t.phase() == Some(Phase::Playing) || t.is_live_active() && t.queued_config.is_none())
             .count();
         let queued = m
             .tasks
             .iter()
-            .filter(|t| t.phase() == Some(Phase::Waiting))
+            .filter(|t| t.phase() == Some(Phase::Waiting) || t.queued_config.is_some())
             .count();
         if playing > 0 || queued > 0 {
             if stats.width < 48 {
@@ -35,22 +35,44 @@ impl Ui<'_, '_> {
                     spans.push(format!("  {} {queued}", self.sym("◌", "o")).fg(self.th.warn));
                 }
             } else {
-                spans.push(format!("  {} {playing}", self.t(m::PLAYING)).fg(self.th.ok));
+                spans.push(format!("  {} {playing}", self.t(m::RUNNING)).fg(self.th.ok));
                 if queued > 0 {
                     spans.push(format!("  {} {queued}", self.t(m::WAITING)).fg(self.th.warn));
                 }
             }
             if stats.width >= 70 {
-                let rate: u64 = m
+                let demo_rate: u64 = m
                     .tasks
                     .iter()
                     .filter_map(|t| t.playback.as_ref())
                     .map(|p| p.rate())
                     .sum();
-                spans.push(format!("    {} {rate}/s", self.t(m::SUMMARY_RATE)).fg(self.th.dim));
+                let live_rate: u64 = m
+                    .tasks
+                    .iter()
+                    .filter_map(|t| t.live.as_ref())
+                    .filter(|l| l.is_active())
+                    .map(|l| l.progress.live_metrics(1).recent_rates.last().copied().unwrap_or(0))
+                    .sum();
+                spans.push(
+                    format!("    {} {}/s", self.t(m::SUMMARY_RATE), demo_rate + live_rate)
+                        .fg(self.th.dim),
+                );
+                if let Some((used, soft)) = m.total_fd_estimate() {
+                    let fd_col = if used * 5 >= soft * 4 {
+                        self.th.warn
+                    } else {
+                        self.th.dim
+                    };
+                    spans.push(format!("   FD {used}/{soft}").fg(fd_col));
+                }
             }
         } else if !self.compact {
-            let drafts = m.tasks.iter().filter(|t| t.data.is_none()).count();
+            let drafts = m
+                .tasks
+                .iter()
+                .filter(|t| t.data.is_none() && t.live.is_none())
+                .count();
             if drafts > 0 {
                 spans.push(format!("  {} {drafts}", self.t(m::DRAFT)).fg(self.th.dim));
             }
@@ -121,8 +143,10 @@ impl Ui<'_, '_> {
                 ]
             }
         } else if m.task().is_some_and(|t| t.tab == Tab::Setup) {
-            &[Move, Enter, Overview, New, SaveSession, Language, Quit]
-        } else if m.task().is_some_and(Task::in_progress) {
+            &[Enter, PlaySample, DryRun, ImportCmd, CopyCmd, Overview, New, Quit]
+        } else if m.task().is_some_and(|t| t.live.is_some() && t.tab == Tab::Results) {
+            &[Pause, Stop, FilterHits, GroupHits, HideSimilar, CopyCurl, Export, Quit]
+        } else if m.task().is_some_and(|t| t.in_progress() || t.is_live_active()) {
             &[Pause, Stop, Enter, Overview, Compare, Export, Menu, Quit]
         } else if m
             .task()
@@ -137,6 +161,33 @@ impl Ui<'_, '_> {
         self.hints(base, hints, false)
     }
     pub(super) fn status(&self, t: &Task) -> (&'static str, Color) {
+        if t.queued_config.is_some() {
+            return (self.sym("◌", "o"), self.th.warn);
+        }
+        if let Some(live) = &t.live {
+            if live.read_only {
+                return (self.sym("⇩", "<"), self.th.ok);
+            }
+            if live.is_active() && live.control.is_paused() {
+                return (self.sym("❚❚", "="), self.th.warn);
+            }
+            return match &live.phase {
+                crate::engine::run_api::RunPhase::LoadingWordlists
+                | crate::engine::run_api::RunPhase::Prechecking => {
+                    (self.sym("●", "*"), self.th.dim)
+                }
+                crate::engine::run_api::RunPhase::Running => (self.sym("●", "*"), self.th.ok),
+                crate::engine::run_api::RunPhase::Stopping => (self.sym("■", "#"), self.th.warn),
+                crate::engine::run_api::RunPhase::Finished => {
+                    if live.summary.as_ref().is_some_and(|s| s.stopped_by_user) {
+                        (self.sym("■", "#"), self.th.dim)
+                    } else {
+                        (self.sym("✓", "v"), self.th.ok)
+                    }
+                }
+                crate::engine::run_api::RunPhase::Failed(_) => (self.sym("✗", "x"), self.th.bad),
+            };
+        }
         if t.data.is_none() {
             return (self.sym("✎", "~"), self.th.dim);
         }
@@ -201,7 +252,8 @@ impl Ui<'_, '_> {
             let hint = match t.source {
                 Source::Blank => m::NEED_FILE,
                 Source::Sample(_) => m::READY_SAMPLE,
-                Source::File(_) => m::READY_FILE,
+                Source::File(_) | Source::Jsonl(_) => m::READY_FILE,
+                Source::Live => m::RUN_TASK,
             };
             Line::from(format!("   {}", self.t(hint)).fg(self.th.dim))
         }

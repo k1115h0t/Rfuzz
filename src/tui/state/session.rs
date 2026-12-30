@@ -77,8 +77,8 @@ impl App {
         let mut entries = Vec::with_capacity(self.manager.tasks.len());
         for t in &self.manager.tasks {
             let (file, sample) = match &t.source {
-                Source::Blank => (None, None),
-                Source::File(path) => (Some(path.clone()), None),
+                Source::Blank | Source::Live => (None, None),
+                Source::File(path) | Source::Jsonl(path) => (Some(path.clone()), None),
                 Source::Sample(i) => (None, Some(*i)),
             };
             let entry = Bookmark {

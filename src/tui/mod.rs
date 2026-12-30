@@ -7,6 +7,7 @@ mod keymap;
 mod manager;
 mod picker;
 mod report;
+mod runtime;
 mod state;
 mod ui;
 
@@ -30,7 +31,7 @@ use ui::theme::Mode;
 #[derive(Debug, Parser)]
 #[command(
     name = "rfuzz tui",
-    about = "本地摘要工作台 / Offline summary workspace",
+    about = "多任务交互式工作台 / Multi-task interactive workbench",
     after_help = ": 命令 / Commands   ? 帮助 / Help   L 语言 / Language   Q 退出 / Quit"
 )]
 struct Args {
@@ -43,23 +44,29 @@ struct Args {
     /// 使用 ASCII 符号 / Use ASCII symbols
     #[arg(long)]
     ascii: bool,
-    /// 同时播放的内置演示数 / Maximum simultaneous sample animations
+    /// 同时运行任务数上限 / Maximum concurrent running tasks
     #[arg(long,default_value_t=3,value_parser=clap::value_parser!(u8).range(1..=16))]
     max_running: u8,
-    /// 三份内置演示 / Show three fictional local samples
+    /// 载入三份内置演示 / Show three local demo tasks
     #[arg(long, conflicts_with_all = ["file", "open"])]
     demo: bool,
-    /// 在总览中打开摘要 / Open summaries in the overview
+    /// 在总览中打开结果或摘要 / Open results or summaries in the overview
     #[arg(long, num_args = 1.., conflicts_with = "file")]
     open: Vec<PathBuf>,
-    /// 只恢复离线草稿 / Restore offline drafts only
+    /// 恢复任务草稿会话 / Restore task drafts session
     #[arg(long, conflicts_with_all = ["file", "demo", "open"])]
     session: Option<PathBuf>,
-    /// 本地摘要 / Local JSON or JSONL summary
+    /// 预填 CLI 参数后弹出启动确认 / Prompt to start after seeding CLI args
+    #[arg(long)]
+    autostart: bool,
+    /// 本地摘要或 JSONL / Local JSON or JSONL file
     file: Option<PathBuf>,
     /// 对比基准 / Baseline for comparison
     #[arg(requires = "file")]
     baseline: Option<PathBuf>,
+    /// 预填任务的 CLI 参数 / CLI flags to prefill a task draft
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+    cli_args: Vec<String>,
 }
 
 pub(crate) fn requested() -> bool {
@@ -86,6 +93,9 @@ pub(crate) fn run() -> Result<()> {
     app.manager.limit = usize::from(args.max_running);
     if let Some(path) = args.session {
         app.restore_session(&cwd.join(path));
+    }
+    if !args.cli_args.is_empty() {
+        app.seed_from_cli_args(&args.cli_args, args.autostart);
     }
     if args.demo {
         app.manager.demo()
@@ -144,11 +154,9 @@ fn run_terminal(app: &mut App) -> Result<()> {
             terminal.draw(|frame| ui::render(frame, app, &mut targets))?;
             dirty = false;
         }
-        let active = app
-            .manager
-            .tasks
-            .iter()
-            .any(|t| t.phase() == Some(state::playback::Phase::Playing));
+        let active = app.manager.tasks.iter().any(|t| {
+            t.phase() == Some(state::playback::Phase::Playing) || t.is_live_active()
+        });
         if !input.poll(Duration::from_millis(if active { 16 } else { 50 }))? {
             continue;
         }
@@ -176,8 +184,13 @@ fn run_terminal(app: &mut App) -> Result<()> {
 mod tests {
     use super::*;
     #[test]
-    fn arguments_are_isolated() {
-        assert!(Args::try_parse_from(["tui", "--rate", "1"]).is_err());
+    fn tui_accepts_own_flags_and_forwards_cli_args() {
+        let seeded = Args::try_parse_from(["tui", "-u", "https://example.com/FUZZ", "--rate", "1"])
+            .unwrap();
+        assert_eq!(
+            seeded.cli_args,
+            vec!["-u", "https://example.com/FUZZ", "--rate", "1"]
+        );
         assert!(Args::try_parse_from(["tui", "--demo", "a.json"]).is_err());
         let args = Args::try_parse_from([
             "tui", "--ascii", "--theme", "light", "--open", "a.json", "b.json",

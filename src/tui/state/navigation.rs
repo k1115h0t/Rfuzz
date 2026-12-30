@@ -19,7 +19,14 @@ impl App {
         matches!(&self.dialog,Some(Dialog::Save(s)) if !s.overwrite)
             || matches!(
                 self.dialog,
-                Some(Dialog::Rename(_) | Dialog::Limit(_) | Dialog::List(ListKind::Palette, ..))
+                Some(
+                    Dialog::Rename(_)
+                        | Dialog::Limit(_)
+                        | Dialog::ImportCmd(_)
+                        | Dialog::Filter(_)
+                        | Dialog::EditField { .. }
+                        | Dialog::List(ListKind::Palette, ..)
+                )
             )
             || self.picker.as_ref().is_some_and(Picker::typing)
     }
@@ -108,11 +115,29 @@ impl App {
             }
             if let Some(d) = &self.dialog {
                 match k.code {
-                    Char('y' | 'Y') if matches!(d, Dialog::Confirm(..)) => {
+                    Char('y' | 'Y')
+                        if matches!(
+                            d,
+                            Dialog::Confirm(..)
+                                | Dialog::LaunchConfirm { .. }
+                                | Dialog::ReplayConfirm { .. }
+                        ) =>
+                    {
                         self.dispatch(Action::Choice(1))
                     }
-                    Char('n' | 'N') if matches!(d, Dialog::Confirm(..)) => {
+                    Char('n' | 'N')
+                        if matches!(
+                            d,
+                            Dialog::Confirm(..)
+                                | Dialog::LaunchConfirm { .. }
+                                | Dialog::ReplayConfirm { .. }
+                        ) =>
+                    {
                         self.dispatch(Action::Dismiss)
+                    }
+                    F(6) if matches!(d, Dialog::LaunchConfirm { .. }) => {
+                        self.dialog = None;
+                        self.run_dry_run();
                     }
                     Char('?') | F(1) if matches!(d, Dialog::List(ListKind::Help, ..)) => {
                         self.dispatch(Action::Dismiss)
@@ -156,9 +181,20 @@ impl App {
             }
             if let Some(t) = self
                 .manager
-                .task()
+                .task_mut()
                 .filter(|_| self.manager.active.is_some())
             {
+                if t.tab == super::task::Tab::Setup {
+                    t.form_pane = if k.code == Left { 0 } else { 1 };
+                    return;
+                }
+                if t.tab == super::task::Tab::Results {
+                    if let Some(live) = t.live.as_mut() {
+                        live.detail_tab = (live.detail_tab + if k.code == Left { 2 } else { 1 }) % 3;
+                        live.detail_scroll = 0;
+                        return;
+                    }
+                }
                 let i = (t.tab as usize + if k.code == Left { 3 } else { 1 }) % 4;
                 self.tab(super::task::Tab::ALL[i]);
             }

@@ -63,6 +63,17 @@ registry! {
     Pause, TASK, PAUSE, SHORT_PAUSE, "Space";
     Stop, TASK, STOP, SHORT_STOP, "s";
     PlaySample, TASK, PLAY_SAMPLE, PLAY_SHORT, "F5";
+    DryRun, TASK, DRY_RUN, DRY_RUN, "F6";
+    ImportCmd, TASK, IMPORT_CMD, IMPORT_CMD, "i";
+    CopyCmd, TASK, COPY_CMD, COPY_CMD, "y";
+    FilterHits, TASK, FILTER_HITS, FILTER_HITS, "/";
+    GroupHits, TASK, GROUP_HITS, GROUP_HITS, "g";
+    HideSimilar, TASK, HIDE_SIMILAR, HIDE_SIMILAR, "X";
+    CopyCurl, TASK, COPY_CURL, COPY_CURL, "C";
+    CopyUrl, TASK, COPY_URL, COPY_URL, "U";
+    ZoomDetail, TASK, ZOOM_DETAIL, ZOOM_DETAIL, "z";
+    TemplateDir, GLOBAL, TEMPLATE_DIR, TEMPLATE_DIR, "F7";
+    TemplateParam, GLOBAL, TEMPLATE_PARAM, TEMPLATE_PARAM, "F9";
     Restart, TASK, RESTART, RESTART, "R";
     Faster, TASK, FASTER, FASTER, "+"|"=";
     Slower, TASK, SLOWER, SLOWER, "-";
@@ -94,36 +105,60 @@ impl Cmd {
         match self {
             Export
                 if current.is_none()
-                    || a.manager
-                        .tasks
-                        .iter()
-                        .any(|t| t.data.is_none() && a.manager.in_selection(t.id)) =>
+                    || a.manager.tasks.iter().any(|t| {
+                        t.data.is_none() && t.live.is_none() && a.manager.in_selection(t.id)
+                    }) =>
             {
                 Some(m::NO_EXPORT)
             }
             SaveSession if current.is_none() => Some(m::NO_TASK),
             Compare => a.compare_disabled(),
-            Mark | SortNext | SortPrev if a.manager.active.is_some() => Some(m::ONLY_OVERVIEW),
+            Mark | SortNext | SortPrev
+                if a.manager.active.is_some()
+                    && !current.is_some_and(|t| t.live.is_some() && t.tab == Tab::Results) =>
+            {
+                Some(m::ONLY_OVERVIEW)
+            }
             Mark if current.is_none() => Some(m::NO_TASK),
             PlaySample
                 if !current.is_some_and(|t| {
-                    matches!(t.source, Source::Sample(_)) && t.playback.is_none()
+                    (matches!(t.source, Source::Sample(_)) && t.playback.is_none())
+                        || (!t.is_frozen() && !t.form.is_empty())
                 }) =>
             {
                 Some(m::SAMPLE_DRAFT_ONLY)
             }
-            PauseAll if !a.manager.tasks.iter().any(|t| t.in_progress()) => Some(m::PLAY_FIRST),
+            DryRun if !current.is_some_and(|t| !t.form.is_empty()) => Some(m::NO_TASK),
+            CopyCmd if !current.is_some_and(|t| !t.form.is_empty()) => Some(m::NO_TASK),
+            FilterHits | GroupHits | HideSimilar | CopyCurl | CopyUrl | ZoomDetail
+                if !current.is_some_and(|t| t.live.is_some() && t.tab == Tab::Results) =>
+            {
+                Some(m::NO_DATA)
+            }
+            PauseAll
+                if !a
+                    .manager
+                    .tasks
+                    .iter()
+                    .any(|t| t.in_progress() || t.is_live_active()) =>
+            {
+                Some(m::PLAY_FIRST)
+            }
             Pause | Stop if a.manager.active.is_none() && !a.manager.marks.is_empty() => {
                 let mut tasks = a
                     .manager
                     .tasks
                     .iter()
                     .filter(|t| a.manager.marks.contains(&t.id));
-                if tasks.clone().any(|t| t.playback.is_none()) {
-                    Some(m::CONFLICT)
-                } else if !tasks
-                    .any(|t| t.in_progress() && (self == Stop || t.status() != m::WAITING))
+                if tasks
+                    .clone()
+                    .any(|t| t.playback.is_none() && t.live.is_none() && t.queued_config.is_none())
                 {
+                    Some(m::CONFLICT)
+                } else if !tasks.any(|t| {
+                    (t.in_progress() || t.is_live_active())
+                        && (self == Stop || t.status() != m::WAITING)
+                }) {
                     Some(m::PLAY_FIRST)
                 } else {
                     None
@@ -131,11 +166,15 @@ impl Cmd {
             }
             Pause if current.is_some_and(|t| t.status() == m::WAITING) => Some(m::WAIT_TURN),
             Pause | Stop | Faster | Slower | Restart
-                if current.is_none_or(|t| t.playback.is_none()) =>
+                if current.is_none_or(|t| {
+                    t.playback.is_none() && t.live.is_none() && t.queued_config.is_none()
+                }) =>
             {
                 Some(m::DEMO_ONLY)
             }
-            Pause | Stop | Faster | Slower if !current.is_some_and(|t| t.in_progress()) => {
+            Pause | Stop | Faster | Slower
+                if !current.is_some_and(|t| t.in_progress() || t.is_live_active()) =>
+            {
                 Some(m::PLAY_FIRST)
             }
             Undo if !a.manager.can_undo(a.now) => Some(m::NO_UNDO),
@@ -147,7 +186,12 @@ impl Cmd {
             {
                 Some(m::NO_TASK)
             }
-            Reload if !current.is_some_and(|t| matches!(t.source, Source::File(_))) => {
+            Reload
+                if !current.is_some_and(|t| {
+                    matches!(t.source, Source::File(_))
+                        || (t.live.is_some() && t.tab == Tab::Results)
+                }) =>
+            {
                 Some(m::LOCAL_ONLY)
             }
             Up if a.manager.current() == 0 => Some(m::EDGE),

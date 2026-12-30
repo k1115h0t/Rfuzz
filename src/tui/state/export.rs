@@ -32,8 +32,15 @@ const HEADERS: [&str; 15] = [
     "other",
 ];
 
+use crate::output::{OutputRecord, ResultWriter};
+
 pub enum SaveData {
     Totals(Vec<Summary>),
+    Hits {
+        records: Vec<OutputRecord>,
+        command: String,
+    },
+    ErrorWords(Vec<String>),
     Session(Vec<u8>),
 }
 pub struct Save {
@@ -46,10 +53,11 @@ pub struct Save {
 
 impl Save {
     pub fn new(dir: PathBuf, data: SaveData) -> Self {
-        let default = if matches!(data, SaveData::Session(_)) {
-            "rfuzz.rfuzz-session"
-        } else {
-            "rfuzz-totals.jsonl"
+        let default = match &data {
+            SaveData::Session(_) => "rfuzz.rfuzz-session",
+            SaveData::Hits { .. } => "rfuzz-results.jsonl",
+            SaveData::ErrorWords(_) => "rfuzz-failed-inputs.txt",
+            SaveData::Totals(_) => "rfuzz-totals.jsonl",
         };
         Self {
             dir,
@@ -70,9 +78,14 @@ impl Save {
             return;
         }
         let mut path = PathBuf::from(self.input.value.trim().trim_matches('"'));
-        let ext = match extension(&path).as_str() {
-            "jsonl" => "csv",
-            "csv" => "md",
+        let ext = match (&self.data, extension(&path).as_str()) {
+            (SaveData::ErrorWords(_), _) => "txt",
+            (SaveData::Hits { .. }, "jsonl") => "csv",
+            (SaveData::Hits { .. }, "csv") => "txt",
+            (SaveData::Hits { .. }, "txt") => "md",
+            (SaveData::Hits { .. }, _) => "jsonl",
+            (_, "jsonl") => "csv",
+            (_, "csv") => "md",
             _ => "jsonl",
         };
         path.set_extension(ext);
@@ -85,7 +98,78 @@ impl Save {
             }
             SaveData::Session(_) => Err(m::SESSION_EXT),
             SaveData::Totals(rows) => encode(rows, &extension(&self.path()), lang),
+            SaveData::Hits { records, command } => {
+                encode_hits(records, command, &extension(&self.path()), lang)
+            }
+            SaveData::ErrorWords(words) => Ok(words.join("\n").into_bytes()),
         }
+    }
+}
+
+struct SharedVecWriter(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+impl Write for SharedVecWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn encode_hits(
+    records: &[OutputRecord],
+    command: &str,
+    format: &str,
+    lang: Lang,
+) -> Result<Vec<u8>, Label> {
+    let shared = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+    match format {
+        "jsonl" => {
+            let mut w =
+                crate::output::jsonl::JsonlWriter::new(Box::new(SharedVecWriter(shared.clone())));
+            for rec in records {
+                w.write_record(rec, None).map_err(|_| m::BAD_WRITE)?;
+            }
+            w.flush().map_err(|_| m::BAD_WRITE)?;
+            let out = shared.lock().unwrap().clone();
+            Ok(out)
+        }
+        "csv" => {
+            let mut w = crate::output::csv::CsvResultWriter::new(Box::new(SharedVecWriter(
+                shared.clone(),
+            )));
+            for rec in records {
+                w.write_record(rec, None).map_err(|_| m::BAD_WRITE)?;
+            }
+            w.flush().map_err(|_| m::BAD_WRITE)?;
+            let out = shared.lock().unwrap().clone();
+            Ok(out)
+        }
+        "txt" => {
+            let mut out = String::new();
+            for rec in records {
+                out.push_str(&rec.url);
+                out.push('\n');
+            }
+            Ok(out.into_bytes())
+        }
+        "md" => {
+            let mut report = format!("# rfuzz · {}\n\n", lang.t(m::RESULTS));
+            if !command.is_empty() {
+                report.push_str(&format!("```bash\n{command}\n```\n\n"));
+            }
+            report.push_str("| Status | Size | Words | Lines | Time(ms) | Input | URL |\n");
+            report.push_str("| ---: | ---: | ---: | ---: | ---: | --- | --- |\n");
+            for rec in records {
+                report.push_str(&format!(
+                    "| {} | {} | {} | {} | {} | {} | {} |\n",
+                    rec.status, rec.size, rec.words, rec.lines, rec.time_ms, rec.input, rec.url
+                ));
+            }
+            Ok(report.into_bytes())
+        }
+        _ => Err(m::WRONG_EXT),
     }
 }
 fn extension(p: &Path) -> String {
@@ -170,6 +254,41 @@ fn store(path: &Path, bytes: &[u8], replace: bool) -> io::Result<()> {
 }
 impl App {
     pub fn start_export(&mut self) {
+        if let Some(task) = self.manager.task() {
+            if let Some(live) = &task.live {
+                if task.tab == super::task::Tab::Errors {
+                    let cat = task.cursor().min(7);
+                    let words: Vec<String> = live.error_samples[cat]
+                        .iter()
+                        .map(|s| s.input.clone())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    if words.is_empty() {
+                        self.fail(m::NO_EXPORT);
+                        return;
+                    }
+                    self.dialog = Some(Dialog::Save(Save::new(
+                        self.dir.clone(),
+                        SaveData::ErrorWords(words),
+                    )));
+                    return;
+                }
+                let marked_any = live.hits.iter().any(|h| h.marked);
+                let records: Vec<OutputRecord> = live
+                    .visible_indices()
+                    .into_iter()
+                    .map(|i| &live.hits[i])
+                    .filter(|h| !marked_any || h.marked)
+                    .map(|h| h.record.clone())
+                    .collect();
+                let command = task.form.command_line();
+                self.dialog = Some(Dialog::Save(Save::new(
+                    self.dir.clone(),
+                    SaveData::Hits { records, command },
+                )));
+                return;
+            }
+        }
         let mut rows = vec![];
         for id in self.manager.selection() {
             let Some(s) = self

@@ -128,7 +128,7 @@ async fn run_internal(config: Config, hooks: Option<RunHooks>) -> Result<RunSumm
     )?;
     if config.execution.plan_only() {
         let plan_wordlists = wordlists.clone();
-        let cases = build_input_cases(&config, wordlists, &ctx)?;
+        let cases = build_input_cases_with_ctx(&config, wordlists, Some(&ctx))?;
         let plan = build_plan_from_parts(&config, &plan_wordlists, cases)?;
         if let Some(sink) = &ctx.sink {
             sink.send(EngineEvent::Plan(Box::new(plan.clone())));
@@ -140,7 +140,7 @@ async fn run_internal(config: Config, hooks: Option<RunHooks>) -> Result<RunSumm
     }
 
     if let Some(sink) = &ctx.sink {
-        if let Ok(cases_preview) = build_input_cases(&config, wordlists.clone(), &ctx) {
+        if let Ok(cases_preview) = build_input_cases_with_ctx(&config, wordlists.clone(), Some(&ctx)) {
             if let Ok(plan) = build_plan_from_parts(&config, &wordlists, cases_preview) {
                 sink.send(EngineEvent::Plan(Box::new(plan)));
             }
@@ -305,13 +305,25 @@ fn empty_summary(config: &Config, stopped_by_user: bool) -> RunSummary {
     }
 }
 
-fn build_input_cases(config: &Config, wordlists: Vec<WordlistData>, ctx: &RunCtx) -> Result<InputCases> {
+fn build_input_cases(config: &Config, wordlists: Vec<WordlistData>) -> Result<InputCases> {
+    build_input_cases_with_ctx(config, wordlists, None)
+}
+
+fn build_input_cases_with_ctx(
+    config: &Config,
+    wordlists: Vec<WordlistData>,
+    ctx: Option<&RunCtx>,
+) -> Result<InputCases> {
     Ok(match config.input.mode {
         FuzzMode::Sniper => {
-            ctx.log(
-                LogLevel::Warn,
-                "sniper mode is reserved; using pitchfork behavior for v0.1",
-            );
+            if let Some(ctx) = ctx {
+                ctx.log(
+                    LogLevel::Warn,
+                    "sniper mode is reserved; using pitchfork behavior for v0.1",
+                );
+            } else {
+                tracing::warn!("sniper mode is reserved; using pitchfork behavior for v0.1");
+            }
             pitchfork(wordlists, config.input.budget_requests)
         }
         FuzzMode::Pitchfork => pitchfork(wordlists, config.input.budget_requests),

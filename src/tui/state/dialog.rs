@@ -4,6 +4,9 @@ use super::super::{
     picker::MAX_INPUT,
 };
 use super::app::App;
+use super::task::Id;
+use crate::config::Config;
+use crate::engine::run_api::Plan;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 #[derive(Default)]
@@ -75,12 +78,22 @@ impl ListKind {
     pub fn items(self, query: &str) -> Vec<Cmd> {
         use Cmd::*;
         if self == Self::New {
-            return vec![Blank, Clone, Open, Path, LoadSession, Demo];
+            return vec![
+                Blank,
+                Clone,
+                ImportCmd,
+                TemplateDir,
+                TemplateParam,
+                Open,
+                Path,
+                LoadSession,
+                Demo,
+            ];
         }
         if self == Self::Task {
             return vec![
-                Rename, Clone, Reload, Compare, Export, PlaySample, Pause, Stop, Faster, Slower,
-                Restart, Up, Down, Remove,
+                PlaySample, DryRun, ImportCmd, CopyCmd, Rename, Clone, Reload, Compare, Export,
+                Pause, Stop, Faster, Slower, Restart, Up, Down, Remove,
             ];
         }
         let mut entries: Vec<_> = Cmd::ALL
@@ -102,6 +115,31 @@ pub enum Dialog {
     Baseline(super::task::Id, Vec<super::task::Id>, usize),
     Detail,
     Confirm(Cmd, usize),
+    LaunchConfirm {
+        id: Id,
+        plan: Box<Plan>,
+        config: Box<Config>,
+        warning: Option<String>,
+        queued: bool,
+        choice: usize,
+    },
+    EditField {
+        field_id: &'static str,
+        title: String,
+        editor: Editor,
+    },
+    ImportCmd(Editor),
+    Filter(Editor),
+    ReplayConfirm {
+        hit_index: usize,
+        url: String,
+        choice: usize,
+    },
+    ReplayResult {
+        url: String,
+        summary: String,
+        raw: String,
+    },
 }
 
 impl App {
@@ -115,7 +153,13 @@ impl App {
                 *index = 0;
                 Some(editor)
             }
-            Some(Dialog::Rename(editor) | Dialog::Limit(editor)) => Some(editor),
+            Some(
+                Dialog::Rename(editor)
+                | Dialog::Limit(editor)
+                | Dialog::ImportCmd(editor)
+                | Dialog::Filter(editor),
+            ) => Some(editor),
+            Some(Dialog::EditField { editor, .. }) => Some(editor),
             _ => None,
         }
     }
@@ -221,19 +265,96 @@ impl App {
                     }
                     match command {
                         Cmd::Remove => {
+                            self.stop_selected_live();
                             self.manager.remove(self.now);
+                            self.manager.schedule_live(&self.rt);
                             self.info(m::DELETED);
                         }
-                        Cmd::Quit => self.quit = true,
-                        Cmd::Stop => self.control_demo(Cmd::Stop),
+                        Cmd::Quit => {
+                            self.stop_all_live();
+                            self.quit = true;
+                        }
+                        Cmd::Stop => {
+                            self.control_live_or_demo(Cmd::Stop);
+                        }
                         _ => {}
                     }
                 }
+            }
+            Some(Dialog::LaunchConfirm { choice, .. }) => {
+                match action {
+                    Action::Move(_) => *choice = 1 - *choice,
+                    Action::Choice(r) => {
+                        *choice = r;
+                        accept = true;
+                    }
+                    _ => {}
+                }
+                if accept {
+                    let dialog = self.dialog.take();
+                    if let Some(Dialog::LaunchConfirm {
+                        id,
+                        config,
+                        choice: 1,
+                        ..
+                    }) = dialog
+                    {
+                        self.confirm_launch(id, *config);
+                    }
+                }
+            }
+            Some(Dialog::EditField {
+                field_id, editor, ..
+            }) if accept => {
+                let fid = *field_id;
+                let val = editor.value.clone();
+                self.dialog = None;
+                self.apply_field_edit(fid, val);
+            }
+            Some(Dialog::ImportCmd(editor)) if accept => {
+                let raw = editor.value.clone();
+                self.dialog = None;
+                self.import_command_line(&raw);
+            }
+            Some(Dialog::Filter(editor)) if accept => {
+                let q = editor.value.clone();
+                self.dialog = None;
+                if let Some(live) = self.manager.task_mut().and_then(|t| t.live.as_mut()) {
+                    live.apply_filter(q);
+                    if let Some(err) = live.filter_err.clone() {
+                        self.notify(err, true);
+                    }
+                }
+            }
+            Some(Dialog::ReplayConfirm { choice, .. }) => {
+                match action {
+                    Action::Move(_) => *choice = 1 - *choice,
+                    Action::Choice(r) => {
+                        *choice = r;
+                        accept = true;
+                    }
+                    _ => {}
+                }
+                if accept {
+                    let dialog = self.dialog.take();
+                    if let Some(Dialog::ReplayConfirm {
+                        hit_index,
+                        choice: 1,
+                        ..
+                    }) = dialog
+                    {
+                        self.execute_replay(hit_index, false);
+                    }
+                }
+            }
+            Some(Dialog::ReplayResult { .. }) if accept => {
+                self.dialog = None;
             }
             Some(Dialog::Limit(editor)) if accept => {
                 if let Ok(n @ 1..=16) = editor.value.trim().parse::<usize>() {
                     self.manager.limit = n;
                     self.manager.schedule();
+                    self.manager.schedule_live(&self.rt);
                     self.dialog = None;
                 } else {
                     self.fail(m::BAD_LIMIT)

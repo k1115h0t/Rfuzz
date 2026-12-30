@@ -102,13 +102,17 @@ impl Ui<'_, '_> {
                     true,
                 )
             }
-            Dialog::Rename(editor) | Dialog::Limit(editor) => {
-                let (title, caption) = if matches!(d, Dialog::Limit(_)) {
-                    (m::LIMIT, m::LIMIT)
-                } else {
-                    (m::RENAME, m::NAME)
+            Dialog::Rename(editor)
+            | Dialog::Limit(editor)
+            | Dialog::ImportCmd(editor)
+            | Dialog::Filter(editor) => {
+                let (title, caption) = match d {
+                    Dialog::Limit(_) => (m::LIMIT, m::LIMIT),
+                    Dialog::ImportCmd(_) => (m::IMPORT_CMD, m::IMPORT_CMD),
+                    Dialog::Filter(_) => (m::FILTER_HITS, m::FILTER),
+                    _ => (m::RENAME, m::NAME),
                 };
-                let body = self.popup(area, title, 66, 6);
+                let body = self.popup(area, title, 76, 6);
                 let [input, _, buttons] =
                     Layout::vertical([Length(1), Min(0), Length(1)]).areas(body);
                 self.edit(input, self.t(caption), &editor.value, editor.cursor);
@@ -120,6 +124,118 @@ impl Ui<'_, '_> {
                     ],
                     true,
                 );
+            }
+            Dialog::EditField { title, editor, .. } => {
+                let box_area = centered(area, 76, 6);
+                self.f.render_widget(Clear, box_area);
+                let b = self.block(title, true);
+                let body = b.inner(box_area);
+                self.f.render_widget(b, box_area);
+                let [input, _, buttons] =
+                    Layout::vertical([Length(1), Min(0), Length(1)]).areas(body);
+                self.edit(input, ">", &editor.value, editor.cursor);
+                self.buttons(
+                    buttons,
+                    &[
+                        ("Enter", m::CONFIRM, Action::Accept),
+                        ("Esc", m::CANCEL, Action::Dismiss),
+                    ],
+                    true,
+                );
+            }
+            Dialog::LaunchConfirm {
+                plan,
+                warning,
+                queued,
+                choice,
+                ..
+            } => {
+                let body = self.popup(area, m::LAUNCH_TITLE, 74, 14);
+                let [info, warn_row, auth_row, _, btns] = Layout::vertical([
+                    Min(4),
+                    Length(2),
+                    Length(1),
+                    Length(1),
+                    Length(1),
+                ])
+                .areas(body);
+                let host_s = match &plan.hosts {
+                    crate::engine::run_api::PlanHosts::Fixed(h) => h.join(", "),
+                    crate::engine::run_api::PlanHosts::Dynamic { keyword, count, sample } => {
+                        format!("{keyword} ({count}): {}", sample.join(", "))
+                    }
+                    crate::engine::run_api::PlanHosts::Unknown => self.dash().to_string(),
+                };
+                let rate_s = plan
+                    .rate
+                    .map(|r| format!("{r}/s"))
+                    .unwrap_or_else(|| self.t(m::UNLIMITED).to_string());
+                let out_s = plan
+                    .output
+                    .as_deref()
+                    .unwrap_or_else(|| self.t(m::OUT_MEMORY));
+                let sched_line = if *queued {
+                    format!(" {}  {}", self.t(m::SCHED_LABEL), self.t(m::SCHED_QUEUE))
+                        .fg(self.th.warn)
+                } else {
+                    format!(" {}  {}", self.t(m::SCHED_LABEL), self.t(m::SCHED_NOW)).fg(self.th.ok)
+                };
+                let lines = vec![
+                    Line::from(format!(" {}  {host_s}", self.t(m::TARGET_HOSTS))),
+                    Line::from(format!(
+                        " {}  {}   {} {}   {} {rate_s}",
+                        self.t(m::EST_REQUESTS),
+                        number(plan.total as u64),
+                        self.t(m::CONC_SHORT),
+                        plan.concurrency,
+                        self.t(m::RATE),
+                    )),
+                    Line::from(format!(" {}  {out_s}", self.t(m::OUT_FILE))),
+                    Line::from(sched_line),
+                ];
+                self.f.render_widget(Paragraph::new(lines), info);
+                if let Some(w) = warning {
+                    self.f.render_widget(
+                        Paragraph::new(format!(" ! {w}"))
+                            .fg(self.th.warn)
+                            .wrap(ratatui::widgets::Wrap { trim: true }),
+                        warn_row,
+                    );
+                }
+                self.line(auth_row, format!(" {}", self.t(m::AUTH_REMINDER)).fg(self.th.accent));
+                let [c0, c1, _] = Layout::horizontal([Length(14), Length(16), Min(0)]).areas(btns);
+                let s0 = if *choice == 0 { self.th.selected() } else { Style::new() };
+                let s1 = if *choice == 1 { self.th.selected() } else { Style::new() };
+                self.line(c0, Line::from(format!(" {} ", self.t(m::CANCEL))).style(s0));
+                self.line(c1, Line::from(format!(" {} ", self.t(m::RUN_TASK))).style(s1));
+                self.bind(c0, Action::Choice(0));
+                self.bind(c1, Action::Choice(1));
+            }
+            Dialog::ReplayConfirm { url, choice, .. } => {
+                let body = self.popup(area, m::REPLAY_TITLE, 70, 8);
+                let [u_row, auth_row, _, btns] =
+                    Layout::vertical([Length(2), Length(1), Min(0), Length(1)]).areas(body);
+                self.line(u_row, format!(" {}", clean(url)));
+                self.line(auth_row, format!(" {}", self.t(m::AUTH_REMINDER)).fg(self.th.warn));
+                let [c0, c1, _] = Layout::horizontal([Length(14), Length(16), Min(0)]).areas(btns);
+                let s0 = if *choice == 0 { self.th.selected() } else { Style::new() };
+                let s1 = if *choice == 1 { self.th.selected() } else { Style::new() };
+                self.line(c0, Line::from(format!(" {} ", self.t(m::CANCEL))).style(s0));
+                self.line(c1, Line::from(format!(" {} ", self.t(m::CONFIRM))).style(s1));
+                self.bind(c0, Action::Choice(0));
+                self.bind(c1, Action::Choice(1));
+            }
+            Dialog::ReplayResult { url, summary, raw } => {
+                let body = self.popup(area, m::REPLAY_DONE, 78, 20);
+                let [u_row, s_row, raw_area, btns] =
+                    Layout::vertical([Length(1), Length(1), Min(4), Length(1)]).areas(body);
+                self.line(u_row, format!(" {}", clean(url)).fg(self.th.accent));
+                self.line(s_row, format!(" {summary}").fg(self.th.ok));
+                self.f.render_widget(
+                    Paragraph::new(clean(raw)).wrap(ratatui::widgets::Wrap { trim: false }),
+                    raw_area,
+                );
+                self.buttons(btns, &[("Enter", m::BACK, Action::Accept)], true);
             }
             Dialog::Save(save) => {
                 let box_area = self.popup(

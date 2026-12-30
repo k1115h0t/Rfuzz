@@ -1,204 +1,229 @@
+use super::super::state::form::{FormGroup, TaskForm};
 use super::*;
+use crate::engine::run_api::PlanHosts;
 use ratatui::widgets::Wrap;
-
-fn guide(cmd: Cmd) -> (Label, Label) {
-    use Cmd::*;
-    match cmd {
-        Open => (m::CHOOSE, m::TIP_OPEN),
-        Path => (m::PASTE_HINT, m::TIP_PATH),
-        Demo => (m::DEMO_HINT, m::TIP_DEMO),
-        LoadSession => (m::LOAD_LINE, m::TIP_SESSION),
-        Rename => (m::RENAME_HINT, m::TIP_NAME),
-        Clone => (m::CLONE_LINE, m::TIP_CLONE),
-        SaveSession => (m::SESSION_LINE, m::TIP_SAVE),
-        Reload => (m::FILE_LINE, m::TIP_RELOAD),
-        Results => (m::RESULTS_HINT, m::TIP_RESULTS),
-        Export => (m::EXPORT_LINE, m::TIP_EXPORT),
-        Compare => (m::COMPARE_LINE, m::TIP_COMPARE),
-        PlaySample | Restart => (m::SAMPLE, m::TIP_PLAY),
-        _ => (m::PALETTE_LINE, m::TIP_PALETTE),
-    }
-}
 
 impl Ui<'_, '_> {
     pub(super) fn setup(&mut self, r: Rect, t: &Task) {
-        let commands = self.a.setup_actions();
-        let details = self.wide && r.height >= 14;
-        let [list, _, side] = Layout::horizontal([
-            Min(1),
-            Length(u16::from(details)),
-            Length(if details {
-                (r.width / 3).clamp(32, 46)
+        let [body, cmd_bar] = Layout::vertical([Min(4), Length(1)]).areas(r);
+        let show_preview = self.wide && body.width >= 88;
+        let show_groups = body.width >= 60;
+        let [groups_area, fields_area, preview_area] = Layout::horizontal([
+            Length(if show_groups { 18 } else { 0 }),
+            Min(24),
+            Length(if show_preview {
+                (body.width / 3).clamp(32, 46)
             } else {
                 0
             }),
         ])
-        .areas(r);
-        let show_tip = !details && list.height >= 10;
-        let available = list.height.saturating_sub(if show_tip { 2 } else { 0 });
-        let roomy = available >= 21;
-        let grouped = available >= 13;
-        let [intro, menu, tip] = Layout::vertical([
-            Length(if grouped { 2 } else { 0 }),
-            Min(1),
-            Length(if show_tip { 2 } else { 0 }),
-        ])
-        .areas(list);
-        if grouped {
-            let title = if t.source == Source::Blank {
-                m::START
-            } else {
-                m::PICK_TASK
-            };
-            self.line(
-                intro,
-                vec![
-                    format!("  {}  ", self.t(title)).fg(self.th.text).bold(),
-                    self.t(if t.source == Source::Blank {
-                        m::TIP_PICK
-                    } else {
-                        m::TIP_CONFIG
-                    })
-                    .fg(self.th.dim),
-                ],
-            );
-        }
-        let groups = [(0, m::SOURCE), (4, m::TASK), (6, m::WORKSPACE)];
-        let mut sizes = Vec::new();
-        for i in 0..commands.len() {
-            if grouped && groups.iter().any(|&(idx, _)| i == idx) {
-                sizes.push(Length(1))
+        .areas(body);
+
+        // 1. Groups panel (left)
+        if !groups_area.is_empty() {
+            let focus = !self.a.sidebar && t.form_pane == 0;
+            let inner = self.panel(groups_area, self.t(m::GROUPS), focus);
+            let slots = rows(inner, FormGroup::ALL.len());
+            for (i, (&grp, &slot)) in FormGroup::ALL.iter().zip(slots.iter()).enumerate() {
+                let active = t.form_group == i;
+                let lbl = if self.a.lang == m::Lang::Zh {
+                    grp.label().0
+                } else {
+                    grp.label().1
+                };
+                if active {
+                    self.f
+                        .render_widget(Block::new().style(self.th.selected()), slot);
+                }
+                self.line(
+                    slot,
+                    vec![
+                        self.mark(active).fg(self.th.accent),
+                        Span::raw(format!(" {lbl}")).fg(if active {
+                            self.th.text
+                        } else {
+                            self.th.dim
+                        }),
+                    ],
+                );
             }
-            sizes.push(Length(if roomy { 2 } else { 1 }));
         }
-        sizes.push(Min(0));
-        let parts = Layout::vertical(sizes).split(menu);
-        let mut parts = parts.iter().copied();
-        for (i, cmd) in commands.into_iter().enumerate() {
-            if grouped {
-                if let Some(&(_, label)) = groups.iter().find(|&&(idx, _)| idx == i) {
-                    let area = parts.next().unwrap();
-                    let label = format!("  {} ", self.t(label));
-                    let n = area
-                        .width
-                        .saturating_sub(Line::from(label.as_str()).width() as u16 + 2);
-                    self.line(
-                        area,
-                        vec![
-                            label.fg(self.th.dim),
-                            self.sym("─", "-").repeat(n.into()).fg(self.th.faint),
-                        ],
-                    );
-                    self.bind(area, Action::Select(i))
+
+        // 2. Fields panel (center)
+        {
+            let focus = !self.a.sidebar && t.form_pane == 1;
+            let grp = t.current_group();
+            let gtitle = if self.a.lang == m::Lang::Zh {
+                grp.label().0
+            } else {
+                grp.label().1
+            };
+            let inner = self.panel(fields_area, gtitle, focus);
+            let [banner, list, hint_row] = Layout::vertical([
+                Length(u16::from(t.is_frozen())),
+                Min(1),
+                Length(1),
+            ])
+            .areas(inner);
+            if !banner.is_empty() {
+                self.line(
+                    banner,
+                    format!(" {}", self.t(m::FROZEN_NOTE)).fg(self.th.warn),
+                );
+            }
+            let fields = TaskForm::fields_in(grp);
+            let cursor = t.cursor().min(fields.len().saturating_sub(1));
+            let range = window(cursor, fields.len(), list.height);
+            let slots = rows(list, range.len());
+            for (idx, &slot) in range.clone().zip(slots.iter()) {
+                let fdef = fields[idx];
+                let active = focus && cursor == idx;
+                let name = if self.a.lang == m::Lang::Zh {
+                    fdef.label.0
+                } else {
+                    fdef.label.1
+                };
+                let val = t.form.get_display(fdef.id);
+                let val_disp = if val.is_empty() {
+                    self.dash().to_string()
+                } else {
+                    val
+                };
+                if active {
+                    self.f
+                        .render_widget(Block::new().style(self.th.selected()), slot);
+                }
+                let [left, right] = Layout::horizontal([Length(26), Min(6)]).areas(slot);
+                self.line(
+                    left,
+                    vec![
+                        self.mark(active).fg(self.th.accent),
+                        Span::raw(format!(" {}", clip(name, left.width.saturating_sub(2)))).fg(
+                            if active {
+                                self.th.text
+                            } else {
+                                self.th.dim
+                            },
+                        ),
+                    ],
+                );
+                self.line(
+                    right,
+                    clip(&val_disp, right.width.saturating_sub(1)).fg(if val_disp == self.dash() {
+                        self.th.faint
+                    } else if t.is_frozen() {
+                        self.th.dim
+                    } else {
+                        self.th.text
+                    }),
+                );
+                self.bind(slot, Action::Select(idx));
+            }
+            self.scroll(list, fields.len(), cursor);
+            if let Some(fdef) = fields.get(cursor) {
+                let hint = if self.a.lang == m::Lang::Zh {
+                    fdef.hint.0
+                } else {
+                    fdef.hint.1
+                };
+                self.line(hint_row, format!(" {hint}").fg(self.th.dim));
+            }
+        }
+
+        // 3. Live Plan Preview panel (right)
+        if !preview_area.is_empty() {
+            let inner = self.panel(preview_area, self.t(m::PLAN_PREVIEW), false);
+            let mut lines = Vec::new();
+            let active_plan = t
+                .live
+                .as_ref()
+                .and_then(|l| l.plan.as_ref())
+                .map(Ok)
+                .or_else(|| t.plan.as_ref().map(|r| r.as_ref()));
+            match active_plan {
+                Some(Ok(plan)) => {
+                    lines.push(Line::from(vec![
+                        format!("{}  ", self.t(m::EST_REQUESTS)).fg(self.th.dim),
+                        number(plan.total as u64).fg(self.th.text).bold(),
+                    ]));
+                    lines.push(Line::from(vec![
+                        format!("{} ", self.t(m::MODE_SCHED)).fg(self.th.dim),
+                        format!("{} / {}", plan.mode, plan.schedule).fg(self.th.text),
+                    ]));
+                    let host_s = match &plan.hosts {
+                        PlanHosts::Fixed(h) => h.join(", "),
+                        PlanHosts::Dynamic { keyword, count, .. } => {
+                            format!("{keyword} ({count})")
+                        }
+                        PlanHosts::Unknown => self.dash().to_string(),
+                    };
+                    lines.push(Line::from(vec![
+                        format!("{}  ", self.t(m::TARGET_HOSTS)).fg(self.th.dim),
+                        host_s.fg(self.th.info),
+                    ]));
+                    if !plan.wordlists.is_empty() {
+                        lines.push(Line::from(""));
+                        for wl in &plan.wordlists {
+                            lines.push(Line::from(vec![
+                                format!("{} {} ", self.sym("✓", "v"), wl.keyword).fg(self.th.ok),
+                                format!("{} ({})", number(wl.count as u64), wl.source)
+                                    .fg(self.th.dim),
+                            ]));
+                        }
+                    }
+                    for w in &plan.warnings {
+                        lines.push(Line::from(format!("! {w}").fg(self.th.warn)));
+                    }
+                    if let Some(req) = &plan.first_request {
+                        lines.push(Line::from(""));
+                        lines.push(Line::from(self.t(m::FIRST_REQ).fg(self.th.dim)));
+                        for l in req.lines().take(6) {
+                            lines.push(Line::from(format!("  {}", clean(l)).fg(self.th.text)));
+                        }
+                    }
+                }
+                Some(Err(err)) => {
+                    lines.push(Line::from(self.t(m::NOT_READY).fg(self.th.warn).bold()));
+                    lines.push(Line::from(""));
+                    lines.push(Line::from(clean(err).fg(self.th.bad)));
+                }
+                None => {
+                    lines.push(Line::from(self.t(m::START).bold()));
+                    lines.push(Line::from(""));
+                    lines.push(Line::from(
+                        format!("F7  {}", self.t(m::TEMPLATE_DIR)).fg(self.th.accent),
+                    ));
+                    lines.push(Line::from(
+                        format!("F9  {}", self.t(m::TEMPLATE_PARAM)).fg(self.th.accent),
+                    ));
+                    lines.push(Line::from(
+                        format!("i   {}", self.t(m::IMPORT_CMD)).fg(self.th.accent),
+                    ));
+                    lines.push(Line::from(
+                        format!("o   {}", self.t(m::OPEN)).fg(self.th.accent),
+                    ));
+                    lines.push(Line::from(
+                        format!("D   {}", self.t(m::DEMO)).fg(self.th.accent),
+                    ));
+                    lines.push(Line::from(""));
+                    lines.push(Line::from(self.t(m::SETUP_HINT).fg(self.th.dim)));
                 }
             }
-            let [row, _] = Layout::vertical([Length(1), Min(0)]).areas(parts.next().unwrap());
-            let active = t.cursor() == i;
-            let [key, title, desc] = Layout::horizontal([
-                Length(10),
-                Length(if self.a.lang == m::Lang::En { 24 } else { 20 }),
-                Min(1),
-            ])
-            .areas(row);
-            if active {
-                self.f
-                    .render_widget(Block::new().style(self.th.selected()), row);
-            }
-            self.line(
-                key,
-                vec![
-                    self.mark(active).fg(self.th.accent),
-                    format!(" {:<7}", cmd.key()).fg(self.th.accent),
-                ],
-            );
-            let title_text = self.t(cmd.spec().label);
-            if active {
-                self.line(title, title_text.bold())
-            } else {
-                self.line(title, title_text)
-            }
-            let short = if cmd == Cmd::Rename {
-                t.label(self.a.lang)
-            } else {
-                self.t(guide(cmd).0).to_owned()
-            };
-            self.line(
-                desc,
-                clip(&short, desc.width.saturating_sub(1)).fg(self.th.dim),
-            );
-            self.bind(row, Action::Run(cmd));
+            self.f
+                .render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
         }
-        let selected = commands[t.cursor()];
-        let hint = guide(selected).1;
-        if show_tip {
-            self.f.render_widget(
-                Paragraph::new(self.t(hint))
-                    .fg(self.th.dim)
-                    .wrap(Wrap { trim: true }),
-                Layout::horizontal([Length(2), Min(1), Length(2)]).split(tip)[1],
-            );
-        }
-        if details {
-            self.setup_context(side, t, selected, hint)
-        }
-    }
-    fn setup_context(&mut self, area: Rect, task: &Task, cmd: Cmd, hint: Label) {
-        let inside = self.panel(area, self.t(m::HOW_IT_WORKS), false);
-        let [_, content, _] = Layout::horizontal([Length(1), Min(0), Length(1)]).areas(inside);
-        let [_, action, _] = Layout::vertical([Length(1), Length(1), Min(0)]).areas(content);
-        self.bind(action, Action::Run(cmd));
-        let mut lines = vec![
-            Line::from(""),
-            Line::from(vec![
-                format!("{}  ", cmd.key()).fg(self.th.accent),
-                Span::raw(self.t(cmd.spec().label)),
-            ]),
-            Line::from(""),
-            Line::from(self.t(hint).fg(self.th.dim)),
-            Line::from(""),
-        ];
-        if task.source == Source::Blank {
-            lines.push(Line::from(self.t(m::FORMAT_TYPES).bold()));
-            for (ext, text) in [
-                (".json", m::JSON_NOTE),
-                (".jsonl", m::JSONL_NOTE),
-                (".rfuzz-session", m::SESSION_TYPE),
-            ] {
-                lines.push(Line::from(vec![
-                    format!("{ext}  ").fg(self.th.text),
-                    self.t(text).fg(self.th.dim),
-                ]));
-            }
-            lines.push(Line::from(""));
-            lines.push(Line::from(self.t(m::FILE_NOTE).fg(self.th.dim)));
+
+        // 4. Bottom live CLI command preview bar
+        let cmd_text = if t.form.is_empty() {
+            " rfuzz ...".to_string()
         } else {
-            lines.push(Line::from(self.t(m::SOURCE).bold()));
-            let name = match &task.source {
-                Source::File(path) => clean(&path.to_string_lossy()),
-                Source::Sample(i) => format!("{} {}", self.t(m::SAMPLE), ['A', 'B', 'C'][*i % 3]),
-                Source::Blank => unreachable!(),
-            };
-            lines.push(Line::from(name.fg(self.th.dim)));
-            if let Some(s) = &task.data {
-                lines.push(Line::from(""));
-                lines.push(Line::from(format!(
-                    "{}   {} / {}",
-                    self.t(m::DONE),
-                    number(s.completed),
-                    number(s.total)
-                )));
-                lines.push(Line::from(format!(
-                    "{}   {}",
-                    self.t(m::ERRORS),
-                    number(s.errors)
-                )));
-            }
-        }
-        if content.height >= 17 {
-            lines.push(Line::from(""));
-            lines.push(Line::from(self.t(m::READ_ONLY).fg(self.th.dim)));
-        }
-        self.f
-            .render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), content);
+            format!(" {}", t.form.command_line())
+        };
+        let [cmd_slot, copy_slot] = Layout::horizontal([Min(10), Length(14)]).areas(cmd_bar);
+        self.line(
+            cmd_slot,
+            clip(&cmd_text, cmd_slot.width).fg(self.th.dim),
+        );
+        self.buttons(copy_slot, &[("y", m::COPY_CMD, Action::Run(Cmd::CopyCmd))], true);
     }
 }
