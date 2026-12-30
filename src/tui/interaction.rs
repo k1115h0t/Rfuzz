@@ -216,3 +216,62 @@ fn ascii_fallback_is_ascii_in_english() {
         }
     }
 }
+
+#[test]
+fn changing_tabs_and_creating_drafts_does_not_interrupt_playback() {
+    let mut a = app();
+    a.manager.demo();
+    a.jump(1);
+    a.command(Cmd::Pause);
+    a.command(Cmd::Blank);
+    let counts = |a: &App| {
+        a.manager
+            .tasks
+            .iter()
+            .filter_map(|t| t.data.as_ref().map(|s| s.completed))
+            .collect::<Vec<_>>()
+    };
+    let first = counts(&a);
+    assert!(a.advance_demos(Duration::from_secs(2)));
+    assert_eq!(a.manager.current(), 3);
+    let second = counts(&a);
+    assert_eq!(first[0], second[0]);
+    assert!(first[1] < second[1]);
+    a.jump(1);
+    a.command(Cmd::Pause);
+    a.command(Cmd::Faster);
+    a.advance_demos(Duration::from_secs(5));
+    assert!(counts(&a)[0] > second[0]);
+    a.command(Cmd::Stop);
+    key(&mut a, KeyCode::Char('y'));
+    let before = counts(&a);
+    a.advance_demos(Duration::from_secs(10));
+    assert_eq!(before[0], counts(&a)[0]);
+    a.command(Cmd::Restart);
+    assert_eq!(a.manager.tasks.len(), 5);
+    assert_eq!(
+        a.manager.task().unwrap().data.as_ref().unwrap().completed,
+        0
+    )
+}
+#[test]
+fn an_import_cannot_be_converted_to_a_demo_by_control_keys() {
+    let mut a = app();
+    a.manager.load(
+        state::task::Source::File("read-only.json".into()),
+        report::Summary::sample(0),
+    );
+    for c in [
+        Cmd::Pause,
+        Cmd::Stop,
+        Cmd::Slower,
+        Cmd::Faster,
+        Cmd::Restart,
+    ] {
+        assert!(c.disabled(&a).is_some());
+        a.command(c);
+        assert!(a.manager.task().unwrap().playback.is_none());
+    }
+    assert!(!a.advance_demos(Duration::from_secs(1)));
+    assert_eq!(a.manager.tasks.len(), 1);
+}

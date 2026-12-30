@@ -197,4 +197,26 @@ labels! {
     SHORT_THEME => "主题", "Theme";
     SHORT_RENAME => "改名", "Rename";
     SHORT_RELOAD => "刷新", "Reload";
+    PLAYING => "播放中", "Playing";
+    PAUSED => "已暂停", "Paused";
+    STOPPED => "已停止", "Stopped";
+    SIMULATED => "演示数据由本地生成，不会发送请求", "Synthetic counts generated locally. No network requests";
+    PAUSE => "暂停或继续演示", "Pause or resume demo";
+    STOP => "停止演示", "Stop demo";
+    FASTER => "提高播放倍速", "Faster playback";
+    SLOWER => "降低播放倍速", "Slower playback";
+    RESTART => "从头播放新副本", "Replay as a new copy";
+    DEMO_ONLY => "仅适用于演示任务", "Only available for demos";
+    PLAY_FIRST => "请先播放演示", "Start a demo first";
+    DEMO_EXIT => "退出将停止演示并丢弃未保存的更改", "Quit to stop demos and discard unsaved changes";
+    STOP_HINT => "停止演示后保留当前数字", "Stop the demo and keep the current numbers";
+    SHORT_PAUSE => "暂停", "Pause";
+    SHORT_RESUME => "继续", "Resume";
+    SHORT_STOP => "停止", "Stop";
+    SPEED => "播放速度", "Playback";
+    RATE => "速率", "Rate";
+    ELAPSED => "用时", "Elapsed";
+    REMAIN => "剩余", "ETA";
+    HISTORY => "最近 60 秒", "Last 60 seconds";
+    TIMELINE => "逐秒累计", "Cumulative counts by second";
 }

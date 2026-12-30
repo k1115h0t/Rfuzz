@@ -1,4 +1,6 @@
 mod chrome;
+mod playback;
+use super::state::playback::Phase;
 mod dialogs;
 mod layout;
 mod text;
@@ -157,7 +159,18 @@ impl Ui<'_, '_> {
                 } else {
                     c.key()
                 };
-                (key, c.spec().short, Action::Run(c))
+                let caption = if c == Cmd::Pause
+                    && self
+                        .a
+                        .manager
+                        .task()
+                        .is_some_and(|t| t.phase() == Some(Phase::Paused))
+                {
+                    m::SHORT_RESUME
+                } else {
+                    c.spec().short
+                };
+                (key, caption, Action::Run(c))
             })
             .collect();
         self.buttons(r, &buttons, right)

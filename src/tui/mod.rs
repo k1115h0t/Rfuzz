@@ -102,7 +102,12 @@ fn run_terminal(app: &mut App) -> Result<()> {
             terminal.draw(|frame| ui::render(frame, app, &mut targets))?;
             dirty = false;
         }
-        if !input.poll(Duration::from_millis(50))? {
+        let active = app
+            .manager
+            .tasks
+            .iter()
+            .any(|t| t.phase() == Some(state::playback::Phase::Playing));
+        if !input.poll(Duration::from_millis(if active { 16 } else { 50 }))? {
             continue;
         }
         app.now = Instant::now();

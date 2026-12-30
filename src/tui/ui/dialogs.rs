@@ -122,20 +122,39 @@ impl Ui<'_, '_> {
             }
             Dialog::Confirm(command, selection) => {
                 let quit = *command == Cmd::Quit;
-                let body = self.popup(area, if quit { m::QUIT_TITLE } else { m::REMOVE }, 66, 12);
+                let body = self.popup(
+                    area,
+                    if quit {
+                        m::QUIT_TITLE
+                    } else {
+                        command.spec().label
+                    },
+                    66,
+                    12,
+                );
                 let [info, names, footer] =
                     Layout::vertical([Length(2), Min(0), Length(1)]).areas(body);
                 self.line(
                     info,
                     format!(
                         " {}",
-                        self.t(if quit { m::QUIT_HINT } else { m::KEEP_FILES })
+                        self.t(if quit {
+                            if self.a.manager.tasks.iter().any(Task::in_progress) {
+                                m::DEMO_EXIT
+                            } else {
+                                m::QUIT_HINT
+                            }
+                        } else if *command == Cmd::Stop {
+                            m::STOP_HINT
+                        } else {
+                            m::KEEP_FILES
+                        })
                     )
                     .fg(self.th.warn),
                 );
                 let mut items = vec![];
                 for t in &self.a.manager.tasks {
-                    if (quit && t.dirty)
+                    if (quit && (t.dirty || t.in_progress()))
                         || (!quit && self.a.manager.task().is_some_and(|cur| cur.id == t.id))
                     {
                         items.push(Line::from(format!("  {}", clean(&t.label(self.a.lang)))));

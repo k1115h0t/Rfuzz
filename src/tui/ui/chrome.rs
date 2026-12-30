@@ -47,9 +47,15 @@ impl Ui<'_, '_> {
         let hints: &[Cmd] = if self.a.sidebar {
             &[Move, Enter, New, Rename, Remove, Menu, Focus, Quit]
         } else if m.active.is_none() {
-            &[Move, Enter, New, Open, Demo, Menu, Quit]
+            if m.task().is_some_and(Task::in_progress) {
+                &[Enter, Pause, Stop, New, Menu, Quit]
+            } else {
+                &[Move, Enter, New, Open, Demo, Menu, Quit]
+            }
         } else if m.task().is_some_and(|t| t.tab == Tab::Setup) {
             &[Enter, Open, Path, Demo, Overview, New, Quit]
+        } else if m.task().is_some_and(Task::in_progress) {
+            &[Pause, Stop, Enter, Overview, Menu, Quit]
         } else {
             &[Move, Enter, Overview, Menu, Open, New, Quit]
         };
@@ -59,12 +65,40 @@ impl Ui<'_, '_> {
         if t.data.is_none() {
             return (self.sym("✎", "~"), self.th.dim);
         }
+        if let Some(phase) = t.phase() {
+            return match phase {
+                Phase::Playing => (self.sym("●", "*"), self.th.ok),
+                Phase::Paused => (self.sym("❚❚", "="), self.th.warn),
+                Phase::Stopped => (self.sym("■", "#"), self.th.dim),
+                Phase::Finished => (self.sym("✓", "v"), self.th.ok),
+            };
+        }
         match t.source {
             Source::File(_) => (self.sym("⇩", "<"), self.th.ok),
             _ => (self.sym("✓", "v"), self.th.ok),
         }
     }
     fn second(&self, t: &Task) -> Line<'static> {
+        if let Some(p) = &t.playback {
+            if let Some(s) = &t.data {
+                let fill = (s.completed * 10 / s.total.max(1)) as usize;
+                return Line::from(vec![
+                    "   ".into(),
+                    self.sym("━", "=").repeat(fill).fg(self.status(t).1),
+                    self.sym("─", "-").repeat(10 - fill).fg(self.th.faint),
+                    format!(
+                        " {:>3}% {:>6}",
+                        s.completed * 100 / s.total.max(1),
+                        if p.phase == Phase::Playing {
+                            format!("{}/s", p.rate())
+                        } else {
+                            time(p.elapsed())
+                        }
+                    )
+                    .fg(self.th.dim),
+                ]);
+            }
+        }
         if let Some(s) = &t.data {
             Line::from(
                 format!(
@@ -204,6 +238,7 @@ impl Ui<'_, '_> {
             Layout::vertical([Min(5), Length(if self.compact { 4 } else { 7 })]).areas(inside);
         let [_, body] = Layout::vertical([Length(1), Min(0)]).areas(table);
         let show_requests = table.width >= 70;
+        let timing = table.width >= 88 && m.tasks.iter().any(|t| t.playback.is_some());
         let mut widths = vec![
             Length(2),
             Min(10),
@@ -223,6 +258,12 @@ impl Ui<'_, '_> {
         if show_requests {
             widths.insert(4, Length(11));
             labels.insert(4, self.t(m::REQUESTS));
+        }
+        if timing {
+            widths.insert(4, Length(9));
+            widths.extend([Length(8), Length(7)]);
+            labels.insert(4, self.t(m::RATE));
+            labels.extend([self.t(m::ELAPSED), self.t(m::REMAIN)]);
         }
         let header = Row::new(labels.into_iter().enumerate().map(|(i, v)| {
             Cell::from(if i >= 3 {
@@ -252,6 +293,19 @@ impl Ui<'_, '_> {
             ];
             if show_requests {
                 stats.insert(1, s.map(|s| compact(s.requests, 11)));
+            }
+            if timing {
+                let p = t.playback.as_ref();
+                stats.insert(
+                    1,
+                    p.filter(|p| p.phase == Phase::Playing)
+                        .map(|p| format!("{}/s", p.rate())),
+                );
+                stats.push(p.map(|p| time(p.elapsed())));
+                stats.push(
+                    p.filter(|p| p.phase == Phase::Playing)
+                        .map(|p| time(p.remaining())),
+                );
             }
             values.extend(stats.into_iter().map(|v| {
                 Cell::from(Line::from(v.unwrap_or_else(|| self.dash().to_owned())).right_aligned())

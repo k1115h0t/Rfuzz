@@ -51,6 +51,11 @@ registry! {
     Up, TASK, UP, UP, "Shift+Up";
     Down, TASK, DOWN, DOWN, "Shift+Down";
     Menu, TASK, MENU, MENU, ".";
+    Pause, TASK, PAUSE, SHORT_PAUSE, "Space";
+    Stop, TASK, STOP, SHORT_STOP, "s";
+    Restart, TASK, RESTART, RESTART, "R";
+    Faster, TASK, FASTER, FASTER, "+"|"=";
+    Slower, TASK, SLOWER, SLOWER, "-";
     Setup, NAV, SETUP, SETUP, "1";
     Results, NAV, RESULTS, RESULTS, "2";
     Errors, NAV, ERRORS, ERRORS, "3";
@@ -77,6 +82,14 @@ impl Cmd {
         use Cmd::*;
         let current = a.manager.task();
         match self {
+            Pause | Stop | Faster | Slower | Restart
+                if current.is_none_or(|t| t.playback.is_none()) =>
+            {
+                Some(m::DEMO_ONLY)
+            }
+            Pause | Stop | Faster | Slower if !current.is_some_and(|t| t.in_progress()) => {
+                Some(m::PLAY_FIRST)
+            }
             Undo if !a.manager.can_undo(a.now) => Some(m::NO_UNDO),
             Undo => None,
             _ if current.is_none()

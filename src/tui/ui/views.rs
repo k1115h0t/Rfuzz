@@ -3,6 +3,10 @@ use ratatui::widgets::{Cell, LineGauge, Row, Table, Wrap};
 
 impl Ui<'_, '_> {
     pub(super) fn preview(&mut self, r: Rect, t: &Task) {
+        if t.playback.is_some() && r.width > 56 {
+            self.demo_panel(r, t);
+            return;
+        }
         let title = clip(&t.label(self.a.lang), r.width.saturating_sub(6));
         let body = self.panel(r, &title, false);
         let (icon, c) = self.status(t);
@@ -141,7 +145,15 @@ impl Ui<'_, '_> {
             self.line(r, self.t(m::NO_BREAKDOWN).fg(self.th.dim));
             return;
         }
-        let [top, body] = Layout::vertical([Length(u16::from(!self.compact)), Min(0)]).areas(r);
+        let [top, summary_line, body] = Layout::vertical([
+            Length(u16::from(!self.compact)),
+            Length(u16::from(!self.compact && t.playback.is_some())),
+            Min(0),
+        ])
+        .areas(r);
+        if !summary_line.is_empty() {
+            self.demo_stats(summary_line, t);
+        }
         if !top.is_empty() {
             if errors {
                 self.line(
@@ -151,6 +163,19 @@ impl Ui<'_, '_> {
             } else {
                 self.progress(top, s);
             }
+        }
+        let show_timeline = t.playback.is_some() && !self.compact && body.height >= 15;
+        let [body, timeline] = Layout::vertical([
+            Min(11),
+            Length(if show_timeline {
+                body.height.saturating_sub(11).min(10)
+            } else {
+                0
+            }),
+        ])
+        .areas(body);
+        if show_timeline {
+            self.timeline(timeline, t, errors)
         }
         let [table, detail] =
             Layout::horizontal([Min(10), Length(if self.wide { 38 } else { 0 })]).areas(body);

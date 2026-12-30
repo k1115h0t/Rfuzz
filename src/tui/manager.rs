@@ -83,7 +83,11 @@ impl Manager {
             self.tasks.len()
         };
         for index in 0..3 {
-            self.load(Source::Sample(index), Summary::sample(index));
+            if !self.empty_slot() {
+                let t = self.fresh();
+                self.append(t);
+            }
+            self.task_mut().unwrap().play(index, true);
         }
         self.row = first;
         self.active = None;

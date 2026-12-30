@@ -38,6 +38,7 @@ pub struct Task {
     pub name: String,
     pub source: Source,
     pub data: Option<Summary>,
+    pub playback: Option<super::playback::Playback>,
     pub tab: Tab,
     pub cursors: [usize; 4],
     pub dirty: bool,
@@ -52,6 +53,7 @@ impl Task {
             name: String::new(),
             source: Source::Blank,
             data: None,
+            playback: None,
             tab: Tab::Setup,
             cursors: [0; 4],
             dirty: false,
@@ -76,6 +78,9 @@ impl Task {
         }
     }
     pub fn status(&self) -> Label {
+        if let Some(p) = self.phase() {
+            return p.label();
+        }
         match (&self.source, &self.data) {
             (_, None) => m::DRAFT,
             (Source::File(_), _) => m::IMPORTED,

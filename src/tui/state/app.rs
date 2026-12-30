@@ -26,6 +26,7 @@ pub struct App {
     pub picker: Option<Picker>,
     pub notice: Option<(String, Instant, bool)>,
     pub now: Instant,
+    last_frame: Instant,
     pub dir: PathBuf,
     pub last_interrupt: Option<Instant>,
     pub last_click: Option<(Instant, Action)>,
@@ -46,6 +47,7 @@ impl App {
             picker: None,
             notice: None,
             now: Instant::now(),
+            last_frame: Instant::now(),
             dir,
             last_interrupt: None,
             last_click: None,
@@ -70,7 +72,13 @@ impl App {
         if expired {
             self.notice = None;
         }
-        self.manager.expire(now) || expired
+        let elapsed = now.saturating_duration_since(self.last_frame);
+        let mut dirty = self.manager.expire(now) || expired;
+        if elapsed >= Duration::from_millis(70) {
+            self.last_frame = now;
+            dirty |= self.advance_demos(elapsed);
+        }
+        dirty
     }
     pub fn open(&mut self, path: PathBuf) -> bool {
         match Summary::open(path.clone()) {
@@ -187,9 +195,16 @@ impl App {
                 self.dialog = Some(Dialog::Rename(Editor::new(name)));
             }
             Reload => self.reload(),
+            Pause | Faster | Slower | Restart => self.control_demo(c),
+            Stop => self.dialog = Some(Dialog::Confirm(Stop, 0)),
             Remove => self.dialog = Some(Dialog::Confirm(Remove, 0)),
             Quit => {
-                if self.manager.tasks.iter().any(|t| t.dirty) {
+                if self
+                    .manager
+                    .tasks
+                    .iter()
+                    .any(|t| t.dirty || t.in_progress())
+                {
                     self.dialog = Some(Dialog::Confirm(Quit, 0))
                 } else {
                     self.quit = true

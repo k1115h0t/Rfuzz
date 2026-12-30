@@ -78,7 +78,9 @@ impl ListKind {
             return vec![Blank, Clone, Open, Path, Demo];
         }
         if self == Self::Task {
-            return vec![Rename, Clone, Reload, Up, Down, Remove];
+            return vec![
+                Rename, Clone, Reload, Pause, Stop, Faster, Slower, Restart, Up, Down, Remove,
+            ];
         }
         let mut entries: Vec<_> = Cmd::ALL
             .iter()
@@ -166,6 +168,7 @@ impl App {
                             self.info(m::DELETED);
                         }
                         Cmd::Quit => self.quit = true,
+                        Cmd::Stop => self.control_demo(Cmd::Stop),
                         _ => {}
                     }
                 }
