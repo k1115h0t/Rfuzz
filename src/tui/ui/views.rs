@@ -321,12 +321,13 @@ impl Ui<'_, '_> {
         let range = window(t.cursor(), total_rows, list.height);
         let slots = rows(list, range.len());
 
-        let status_color = |code: u16| match code {
-            200..=299 => self.th.ok,
-            300..=399 => self.th.info,
-            400..=499 => self.th.warn,
-            500..=599 => self.th.bad,
-            _ => self.th.dim,
+        let th = self.th;
+        let status_color = move |code: u16| match code {
+            200..=299 => th.ok,
+            300..=399 => th.info,
+            400..=499 => th.warn,
+            500..=599 => th.bad,
+            _ => th.dim,
         };
 
         let mut table_rows = Vec::new();

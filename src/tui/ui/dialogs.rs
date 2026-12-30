@@ -268,6 +268,12 @@ impl Ui<'_, '_> {
                         rows.len(),
                         self.t(m::FOR_EXPORT)
                     ),
+                    SaveData::Hits { records, .. } => {
+                        format!(" {} {}", self.t(m::MATCHED), records.len())
+                    }
+                    SaveData::ErrorWords(words) => {
+                        format!(" {} {}", self.t(m::ERRORS), words.len())
+                    }
                 };
                 self.line(caption, text.fg(self.th.dim));
                 self.line(

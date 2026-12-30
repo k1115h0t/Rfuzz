@@ -177,7 +177,7 @@ async fn run_internal(config: Config, hooks: Option<RunHooks>) -> Result<RunSumm
         precheck_skipper
     };
 
-    let cases = build_input_cases(&config, wordlists, &ctx)?;
+    let cases = build_input_cases_with_ctx(&config, wordlists, Some(&ctx))?;
 
     let total_cases = cases.total().saturating_add(precheck_skipped);
     if total_cases == 0 {
@@ -375,7 +375,7 @@ pub fn build_plan(config: &Config) -> Result<Plan> {
         quiet: true,
         ..RunCtx::cli(config)
     };
-    let cases = build_input_cases(config, wordlists, &ctx)?;
+    let cases = build_input_cases_with_ctx(config, wordlists, Some(&ctx))?;
     build_plan_from_parts(config, &plan_wordlists, cases)
 }
 

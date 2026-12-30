@@ -179,24 +179,23 @@ impl App {
                 }
                 return;
             }
-            if let Some(t) = self
-                .manager
-                .task_mut()
-                .filter(|_| self.manager.active.is_some())
-            {
-                if t.tab == super::task::Tab::Setup {
-                    t.form_pane = if k.code == Left { 0 } else { 1 };
-                    return;
-                }
-                if t.tab == super::task::Tab::Results {
-                    if let Some(live) = t.live.as_mut() {
-                        live.detail_tab = (live.detail_tab + if k.code == Left { 2 } else { 1 }) % 3;
-                        live.detail_scroll = 0;
+            if self.manager.active.is_some() {
+                if let Some(t) = self.manager.task_mut() {
+                    if t.tab == super::task::Tab::Setup {
+                        t.form_pane = if k.code == Left { 0 } else { 1 };
                         return;
                     }
+                    if t.tab == super::task::Tab::Results {
+                        if let Some(live) = t.live.as_mut() {
+                            live.detail_tab =
+                                (live.detail_tab + if k.code == Left { 2 } else { 1 }) % 3;
+                            live.detail_scroll = 0;
+                            return;
+                        }
+                    }
+                    let i = (t.tab as usize + if k.code == Left { 3 } else { 1 }) % 4;
+                    self.tab(super::task::Tab::ALL[i]);
                 }
-                let i = (t.tab as usize + if k.code == Left { 3 } else { 1 }) % 4;
-                self.tab(super::task::Tab::ALL[i]);
             }
         } else if let Some(act) = keymap::translate(k) {
             self.dispatch(act)
