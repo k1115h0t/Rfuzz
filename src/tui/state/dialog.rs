@@ -95,6 +95,7 @@ impl ListKind {
 pub enum Dialog {
     List(ListKind, Editor, usize),
     Rename(Editor),
+    Limit(Editor),
     Detail,
     Confirm(Cmd, usize),
 }
@@ -109,7 +110,7 @@ impl App {
                 *index = 0;
                 Some(editor)
             }
-            Some(Dialog::Rename(editor)) => Some(editor),
+            Some(Dialog::Rename(editor) | Dialog::Limit(editor)) => Some(editor),
             _ => None,
         }
     }
@@ -171,6 +172,15 @@ impl App {
                         Cmd::Stop => self.control_demo(Cmd::Stop),
                         _ => {}
                     }
+                }
+            }
+            Some(Dialog::Limit(editor)) if accept => {
+                if let Ok(n @ 1..=16) = editor.value.trim().parse::<usize>() {
+                    self.manager.limit = n;
+                    self.manager.schedule();
+                    self.dialog = None;
+                } else {
+                    self.fail(m::BAD_LIMIT)
                 }
             }
             Some(Dialog::Rename(editor)) if accept => {

@@ -219,4 +219,20 @@ labels! {
     REMAIN => "剩余", "ETA";
     HISTORY => "最近 60 秒", "Last 60 seconds";
     TIMELINE => "逐秒累计", "Cumulative counts by second";
+    ORDER => "侧栏顺序", "Sidebar order";
+    MARK => "标记或取消标记", "Toggle selection";
+    MARKED => "已选", "Selected";
+    SORT => "下一个排序字段", "Next sort column";
+    SORT_BACK => "上一个排序字段", "Previous sort column";
+    SORT_SHORT => "排序", "Sort";
+    MARK_SHORT => "多选", "Mark";
+    PAUSE_ALL => "暂停或继续全部演示", "Pause or resume all demos";
+    WAITING => "排队中", "Queued";
+    WAIT_TURN => "等待演示播放位置", "Waiting for a playback slot";
+    LIMIT => "同时播放上限", "Demo playback limit";
+    ONLY_OVERVIEW => "按 0 返回总览后使用", "Press 0 to return to the overview";
+    BAD_LIMIT => "请输入 1 至 16 的整数", "Enter a number from 1 to 16";
+    SUMMARY_RATE => "合计", "Combined";
+    CONFLICT => "请只选择演示任务", "Select only demo tasks";
+    MILESTONE => "演示进度", "Demo progress";
 }

@@ -8,6 +8,7 @@ use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
+    Waiting,
     Playing,
     Paused,
     Stopped,
@@ -17,6 +18,7 @@ pub enum Phase {
 impl Phase {
     pub fn label(self) -> Label {
         match self {
+            Self::Waiting => m::WAITING,
             Self::Playing => m::PLAYING,
             Self::Paused => m::PAUSED,
             Self::Stopped => m::STOPPED,
@@ -128,7 +130,10 @@ impl Task {
         self.playback.as_ref().map(|p| p.phase)
     }
     pub fn in_progress(&self) -> bool {
-        matches!(self.phase(), Some(Phase::Playing | Phase::Paused))
+        matches!(
+            self.phase(),
+            Some(Phase::Playing | Phase::Paused | Phase::Waiting)
+        )
     }
     pub fn set_phase(&mut self, phase: Phase) {
         if let Some(p) = &mut self.playback {
@@ -155,36 +160,80 @@ use super::super::action::Cmd;
 impl super::app::App {
     pub fn advance_demos(&mut self, dt: Duration) -> bool {
         let mut dirty = false;
-        let mut finished = None;
+        let mut message = None;
+        let reading = if self.manager.is_reading() {
+            self.manager.active
+        } else {
+            None
+        };
         for task in &mut self.manager.tasks {
             let Some(p) = task.playback.as_mut().filter(|p| p.phase == Phase::Playing) else {
                 continue;
             };
+            let milestone = p.elapsed() / 10;
             p.advance(dt);
             task.data = Some(p.frame());
             dirty = true;
-            if p.phase == Phase::Finished {
-                task.log(m::DONE, false);
-                finished = Some(task.label(self.lang));
+            let done = p.phase == Phase::Finished;
+            let step = p.elapsed() / 10 != milestone;
+            if done || step {
+                let label = if done { m::DONE } else { m::MILESTONE };
+                task.log(label, false);
+                if reading != Some(task.id) {
+                    task.unread += 1;
+                    if done {
+                        message = Some((task.label(self.lang), m::DONE));
+                    }
+                }
             }
         }
-        if let Some(name) = finished {
-            self.notify(format!("{}  {}", name, self.t(m::DONE)), false)
+        let started = self.manager.schedule();
+        for id in started {
+            if let Some(i) = self.manager.index(id) {
+                let task = &mut self.manager.tasks[i];
+                if reading != Some(id) {
+                    task.unread += 1;
+                }
+                message = Some((task.label(self.lang), m::PLAYING));
+                dirty = true;
+            }
+        }
+        if let Some((name, label)) = message.filter(|_| self.notice.is_none()) {
+            self.notify(format!("{}  {}", name, self.t(label)), false)
         }
         dirty
     }
     pub fn control_demo(&mut self, cmd: Cmd) {
+        if matches!(cmd, Cmd::Pause | Cmd::PauseAll | Cmd::Stop) {
+            let ids = self.manager.selection();
+            let selected = |t: &Task| cmd == Cmd::PauseAll || ids.contains(&t.id);
+            let pause = self
+                .manager
+                .tasks
+                .iter()
+                .any(|t| selected(t) && t.phase() == Some(Phase::Playing));
+            for t in self
+                .manager
+                .tasks
+                .iter_mut()
+                .filter(|t| selected(t) && t.in_progress())
+            {
+                let phase = t.phase().unwrap();
+                if cmd == Cmd::Stop {
+                    t.set_phase(Phase::Stopped)
+                } else if pause && phase == Phase::Playing {
+                    t.set_phase(Phase::Paused)
+                } else if !pause && phase == Phase::Paused {
+                    t.set_phase(Phase::Playing)
+                }
+            }
+            self.manager.schedule();
+            return;
+        }
         let Some(task) = self.manager.task_mut() else {
             return;
         };
-        let Some(phase) = task.phase() else { return };
         match cmd {
-            Cmd::Pause => task.set_phase(if phase == Phase::Playing {
-                Phase::Paused
-            } else {
-                Phase::Playing
-            }),
-            Cmd::Stop => task.set_phase(Phase::Stopped),
             Cmd::Faster | Cmd::Slower => {
                 if task.speed_step(if cmd == Cmd::Faster { 1 } else { -1 }) {
                     let speed = task.playback.as_ref().unwrap().speed_label();
@@ -202,6 +251,7 @@ impl super::app::App {
                 new.name = format!("{}  #{}", name, new.id);
                 new.play(clip, false);
                 self.manager.append(new);
+                self.manager.schedule();
                 self.sidebar = false;
             }
             _ => (),

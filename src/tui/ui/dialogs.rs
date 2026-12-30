@@ -100,11 +100,16 @@ impl Ui<'_, '_> {
                     true,
                 )
             }
-            Dialog::Rename(editor) => {
-                let body = self.popup(area, m::RENAME, 66, 6);
+            Dialog::Rename(editor) | Dialog::Limit(editor) => {
+                let (title, caption) = if matches!(d, Dialog::Limit(_)) {
+                    (m::LIMIT, m::LIMIT)
+                } else {
+                    (m::RENAME, m::NAME)
+                };
+                let body = self.popup(area, title, 66, 6);
                 let [input, _, buttons] =
                     Layout::vertical([Length(1), Min(0), Length(1)]).areas(body);
-                self.edit(input, self.t(m::NAME), &editor.value, editor.cursor);
+                self.edit(input, self.t(caption), &editor.value, editor.cursor);
                 self.buttons(
                     buttons,
                     &[
@@ -155,7 +160,7 @@ impl Ui<'_, '_> {
                 let mut items = vec![];
                 for t in &self.a.manager.tasks {
                     if (quit && (t.dirty || t.in_progress()))
-                        || (!quit && self.a.manager.task().is_some_and(|cur| cur.id == t.id))
+                        || (!quit && self.a.manager.in_selection(t.id))
                     {
                         items.push(Line::from(format!("  {}", clean(&t.label(self.a.lang)))));
                     }

@@ -41,6 +41,9 @@ struct Args {
     theme: Mode,
     #[arg(long)]
     ascii: bool,
+    /// 同时播放的内置演示数 / Maximum simultaneous sample animations
+    #[arg(long,default_value_t=3,value_parser=clap::value_parser!(u8).range(1..=16))]
+    max_running: u8,
     #[arg(long, conflicts_with_all = ["file", "open"])]
     demo: bool,
     #[arg(long, num_args = 1.., conflicts_with = "file")]
@@ -67,6 +70,7 @@ pub(crate) fn run() -> Result<()> {
     }
     let cwd = env::current_dir()?;
     let mut app = App::new(lang, args.theme, args.ascii, cwd.clone());
+    app.manager.limit = usize::from(args.max_running);
     if args.demo {
         app.manager.demo()
     }

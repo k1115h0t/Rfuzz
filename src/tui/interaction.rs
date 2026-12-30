@@ -275,3 +275,43 @@ fn an_import_cannot_be_converted_to_a_demo_by_control_keys() {
     assert!(!a.advance_demos(Duration::from_secs(1)));
     assert_eq!(a.manager.tasks.len(), 1);
 }
+
+#[test]
+fn a_full_demo_queue_follows_sidebar_order_and_never_steals_focus() {
+    use state::playback::Phase;
+    let mut a = app();
+    a.manager.limit = 2;
+    a.manager.demo();
+    assert_eq!(a.manager.tasks[2].phase(), Some(Phase::Waiting));
+    a.jump(1);
+    a.command(Cmd::Logs);
+    assert!(a.advance_demos(Duration::from_secs(20)));
+    assert_eq!(a.manager.tasks[1].phase(), Some(Phase::Finished));
+    assert_eq!(a.manager.tasks[2].phase(), Some(Phase::Playing));
+    assert_eq!(a.manager.current(), 0);
+    assert!(a.manager.tasks[2].unread > 0);
+    a.jump(3);
+    assert_eq!(a.manager.tasks[2].unread, 0);
+    a.command(Cmd::PauseAll);
+    assert!(!a.advance_demos(Duration::from_secs(2)));
+    a.command(Cmd::PauseAll);
+    assert!(a.advance_demos(Duration::from_secs(2)));
+}
+#[test]
+fn removing_a_selection_and_undo_restore_both_rows_in_original_order() {
+    let mut a = app();
+    a.manager.demo();
+    let ids = a.manager.tasks.iter().map(|t| t.id).collect::<Vec<_>>();
+    a.command(Cmd::Mark);
+    a.move_by(2);
+    a.command(Cmd::Mark);
+    a.command(Cmd::Remove);
+    key(&mut a, KeyCode::Char('y'));
+    assert_eq!(a.manager.tasks.len(), 1);
+    assert_eq!(a.manager.tasks[0].id, ids[1]);
+    a.command(Cmd::Undo);
+    assert_eq!(
+        a.manager.tasks.iter().map(|t| t.id).collect::<Vec<_>>(),
+        ids
+    )
+}

@@ -6,14 +6,37 @@ use super::{
 };
 use std::time::{Duration, Instant};
 
-#[derive(Default)]
+use super::state::{overview::Column, playback::Phase};
+struct Removal {
+    slots: Vec<(usize, Task)>,
+    until: Instant,
+}
+impl Default for Manager {
+    fn default() -> Self {
+        Self {
+            tasks: vec![],
+            active: None,
+            row: 0,
+            next: 0,
+            removed: None,
+            limit: 3,
+            marks: vec![],
+            sort: Column::Order,
+            desc: false,
+        }
+    }
+}
 pub struct Manager {
     pub tasks: Vec<Task>,
     // None selects the overview, whose cursor is independent of the sidebar.
     pub active: Option<Id>,
     pub row: usize,
     next: Id,
-    removed: Option<(usize, Task, Instant)>,
+    removed: Option<Removal>,
+    pub limit: usize,
+    pub marks: Vec<Id>,
+    pub sort: Column,
+    pub desc: bool,
 }
 
 impl Manager {
@@ -89,6 +112,7 @@ impl Manager {
             }
             self.task_mut().unwrap().play(index, true);
         }
+        self.schedule();
         self.row = first;
         self.active = None;
     }
@@ -102,22 +126,56 @@ impl Manager {
         self.row = new;
         true
     }
+    // Capacity is only for the fixed built-in animations. A paused clip retains its slot.
+    pub fn schedule(&mut self) -> Vec<Id> {
+        let mut playing = 0;
+        for task in &mut self.tasks {
+            if matches!(task.phase(), Some(Phase::Playing | Phase::Paused)) {
+                if playing >= self.limit {
+                    task.set_phase(Phase::Waiting)
+                } else {
+                    playing += 1
+                }
+            }
+        }
+        let mut started = vec![];
+        for task in &mut self.tasks {
+            if playing >= self.limit {
+                break;
+            }
+            if task.phase() == Some(Phase::Waiting) {
+                task.set_phase(Phase::Playing);
+                started.push(task.id);
+                playing += 1;
+            }
+        }
+        started
+    }
     pub fn remove(&mut self, now: Instant) {
-        let i = self.current();
-        if i >= self.tasks.len() {
+        let ids = self.selection();
+        if ids.is_empty() {
             return;
         }
-        let t = self.tasks.remove(i);
-        self.removed = Some((i, t, now + Duration::from_secs(5)));
-        self.row = i.min(self.tasks.len().saturating_sub(1));
+        let mut slots = vec![];
+        for i in (0..self.tasks.len()).rev() {
+            if ids.contains(&self.tasks[i].id) {
+                slots.push((i, self.tasks.remove(i)));
+            }
+        }
+        slots.reverse();
+        self.removed = Some(Removal {
+            slots,
+            until: now + Duration::from_secs(5),
+        });
+        self.marks.retain(|id| !ids.contains(id));
+        self.row = self.row.min(self.tasks.len().saturating_sub(1));
         if self.active.is_some() {
             self.active = self.tasks.get(self.row).map(|t| t.id);
         }
+        self.schedule();
     }
     pub fn can_undo(&self, now: Instant) -> bool {
-        self.removed
-            .as_ref()
-            .is_some_and(|(_, _, until)| now < *until)
+        self.removed.as_ref().is_some_and(|r| now < r.until)
     }
     pub fn expire(&mut self, now: Instant) -> bool {
         if self.removed.is_some() && !self.can_undo(now) {
@@ -128,10 +186,14 @@ impl Manager {
         }
     }
     pub fn undo(&mut self) {
-        if let Some((index, task, _)) = self.removed.take() {
-            let i = index.min(self.tasks.len());
-            self.tasks.insert(i, task);
-            self.show(i + 1);
+        if let Some(r) = self.removed.take() {
+            let first = r.slots[0].0;
+            for (index, task) in r.slots {
+                let pos = index.min(self.tasks.len());
+                self.tasks.insert(pos, task);
+            }
+            self.show(first + 1);
+            self.schedule();
         }
     }
 }

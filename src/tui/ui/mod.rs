@@ -1,4 +1,5 @@
 mod chrome;
+mod overview;
 mod playback;
 use super::state::playback::Phase;
 mod dialogs;
@@ -193,7 +194,17 @@ pub fn render(f: &mut Frame, a: &App, targets: &mut Targets) {
     targets.0.clear();
     let area = f.area();
     if area.width < layout::MIN.0 || area.height < layout::MIN.1 {
-        f.render_widget(Paragraph::new(a.t(m::SMALL)).wrap(Default::default()), area);
+        let playing = a
+            .manager
+            .tasks
+            .iter()
+            .filter(|t| t.phase() == Some(Phase::Playing))
+            .count();
+        f.render_widget(
+            Paragraph::new(format!("{}\n{} {playing}", a.t(m::SMALL), a.t(m::PLAYING)))
+                .wrap(Default::default()),
+            area,
+        );
         return;
     }
     let r = layout::Regions::split(area, a.collapsed);

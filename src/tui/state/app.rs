@@ -127,12 +127,14 @@ impl App {
             return;
         }
         self.manager.show(slot);
+        self.manager.mark_seen();
         self.sidebar = false;
     }
     pub fn tab(&mut self, tab: Tab) {
         if let Some(t) = self.manager.task_mut() {
             t.tab = tab;
             self.manager.active = Some(t.id);
+            self.manager.mark_seen();
             self.sidebar = false;
         }
     }
@@ -194,8 +196,18 @@ impl App {
                     .unwrap_or_default();
                 self.dialog = Some(Dialog::Rename(Editor::new(name)));
             }
+            Mark => self.manager.mark(),
+            SortNext | SortPrev => {
+                use super::overview::Column;
+                let len = Column::ALL.len();
+                let index =
+                    (self.manager.sort as usize + if c == SortNext { 1 } else { len - 1 }) % len;
+                self.manager.sort_by(Column::ALL[index]);
+                self.info(self.manager.sort.label())
+            }
+            Limit => self.dialog = Some(Dialog::Limit(Editor::new(self.manager.limit.to_string()))),
             Reload => self.reload(),
-            Pause | Faster | Slower | Restart => self.control_demo(c),
+            Pause | PauseAll | Faster | Slower | Restart => self.control_demo(c),
             Stop => self.dialog = Some(Dialog::Confirm(Stop, 0)),
             Remove => self.dialog = Some(Dialog::Confirm(Remove, 0)),
             Quit => {
@@ -259,6 +271,10 @@ impl App {
         if self.picker.take().is_some() {
             return;
         }
+        if self.manager.active.is_none() && !self.manager.marks.is_empty() {
+            self.manager.marks.clear();
+            return;
+        }
         if self.sidebar {
             self.sidebar = false;
             return;
@@ -285,7 +301,7 @@ impl App {
             self.manager
                 .show(change(current, self.manager.tasks.len() + 1));
         } else if self.manager.active.is_none() {
-            self.manager.row = change(self.manager.row, self.manager.tasks.len())
+            self.manager.move_overview(n, self.lang)
         } else if let Some(t) = self.manager.task_mut() {
             t.select(change(t.cursor(), t.len()))
         }
@@ -302,6 +318,11 @@ impl App {
         }
         match action {
             Action::Run(c) => self.command(c),
+            Action::Sort(field) => self.manager.sort_by(field),
+            Action::MarkRow(n) => {
+                self.manager.row = n;
+                self.command(Cmd::Mark)
+            }
             Action::Jump(n) => self.jump(n),
             Action::Move(n) => self.move_by(n),
             Action::Select(n) => {

@@ -42,6 +42,7 @@ pub struct Task {
     pub tab: Tab,
     pub cursors: [usize; 4],
     pub dirty: bool,
+    pub unread: usize,
     pub logs: Vec<Log>,
     created: Instant,
 }
@@ -57,6 +58,7 @@ impl Task {
             tab: Tab::Setup,
             cursors: [0; 4],
             dirty: false,
+            unread: 0,
             logs: Vec::new(),
             created: Instant::now(),
         };

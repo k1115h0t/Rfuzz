@@ -18,7 +18,7 @@ impl App {
     pub fn typing(&self) -> bool {
         matches!(
             self.dialog,
-            Some(Dialog::Rename(_) | Dialog::List(ListKind::Palette, ..))
+            Some(Dialog::Rename(_) | Dialog::Limit(_) | Dialog::List(ListKind::Palette, ..))
         ) || self.picker.as_ref().is_some_and(Picker::typing)
     }
     pub fn key(&mut self, k: KeyEvent) {

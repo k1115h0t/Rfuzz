@@ -41,6 +41,11 @@ registry! {
     Theme, GLOBAL, THEME, SHORT_THEME, "t"|"T";
     Ascii, GLOBAL, ASCII, ASCII, "A";
     Collapse, GLOBAL, COLLAPSE, COLLAPSE, "\\";
+    PauseAll, GLOBAL, PAUSE_ALL, PAUSE_ALL, "P";
+    Limit, GLOBAL, LIMIT, LIMIT, "F8";
+    Mark, OVERVIEW, MARK, MARK_SHORT, "m";
+    SortNext, OVERVIEW, SORT, SORT_SHORT, ">";
+    SortPrev, OVERVIEW, SORT_BACK, SORT_SHORT, "<";
     Quit, GLOBAL, QUIT, QUIT, "q"|"Q"|"Ctrl+C";
     Blank, TASK, BLANK, BLANK, "N";
     Clone, TASK, CLONE, CLONE, "c";
@@ -82,6 +87,26 @@ impl Cmd {
         use Cmd::*;
         let current = a.manager.task();
         match self {
+            Mark | SortNext | SortPrev if a.manager.active.is_some() => Some(m::ONLY_OVERVIEW),
+            Mark if current.is_none() => Some(m::NO_TASK),
+            PauseAll if !a.manager.tasks.iter().any(|t| t.in_progress()) => Some(m::PLAY_FIRST),
+            Pause | Stop if a.manager.active.is_none() && !a.manager.marks.is_empty() => {
+                let mut tasks = a
+                    .manager
+                    .tasks
+                    .iter()
+                    .filter(|t| a.manager.marks.contains(&t.id));
+                if tasks.clone().any(|t| t.playback.is_none()) {
+                    Some(m::CONFLICT)
+                } else if !tasks
+                    .any(|t| t.in_progress() && (self == Stop || t.status() != m::WAITING))
+                {
+                    Some(m::PLAY_FIRST)
+                } else {
+                    None
+                }
+            }
+            Pause if current.is_some_and(|t| t.status() == m::WAITING) => Some(m::WAIT_TURN),
             Pause | Stop | Faster | Slower | Restart
                 if current.is_none_or(|t| t.playback.is_none()) =>
             {
@@ -144,6 +169,8 @@ impl Cmd {
 pub enum Action {
     Run(Cmd),
     Jump(usize),
+    Sort(super::state::overview::Column),
+    MarkRow(usize),
     Select(usize),
     MenuRow(usize),
     File(usize),
