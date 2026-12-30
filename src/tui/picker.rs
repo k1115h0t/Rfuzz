@@ -2,36 +2,10 @@ use ratatui::crossterm::event::KeyCode;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::report::{check_path, Issue, Report, Summary};
+use super::report::{check_path, Issue, Summary};
 
 const MAX_ENTRIES: usize = 4096;
 pub(super) const MAX_INPUT: usize = 4096;
-
-// A two-file comparison is staged until the baseline is confirmed. Keep the
-// original picker so Back also restores its folder, filter and selection.
-pub(super) enum Purpose {
-    Open,
-    Current,
-    Second {
-        current: Box<Report>,
-        first: Box<Picker>,
-    },
-    Baseline(Option<PathBuf>),
-}
-
-impl Purpose {
-    pub fn is_baseline(&self) -> bool {
-        matches!(self, Self::Baseline(_) | Self::Second { .. })
-    }
-
-    pub fn current_path(&self) -> Option<&Path> {
-        match self {
-            Self::Second { current, .. } => current.path(),
-            Self::Baseline(path) => path.as_deref(),
-            _ => None,
-        }
-    }
-}
 
 pub(super) struct Picker {
     pub dir: PathBuf,
@@ -40,7 +14,6 @@ pub(super) struct Picker {
     pub truncated: bool,
     pub input: Option<String>,
     pub direct: bool,
-    pub purpose: Purpose,
     pub preview: Option<Result<Summary, Issue>>,
     pub filter: Option<String>,
     pub cursor: usize,
@@ -53,7 +26,7 @@ pub(super) struct Entry {
 }
 
 impl Picker {
-    pub fn new(dir: PathBuf, purpose: Purpose) -> Self {
+    pub fn new(dir: PathBuf) -> Self {
         Self {
             dir,
             entries: vec![],
@@ -61,7 +34,6 @@ impl Picker {
             truncated: false,
             input: None,
             direct: false,
-            purpose,
             preview: None,
             filter: None,
             cursor: 0,
@@ -113,16 +85,6 @@ impl Picker {
                 })
             })
             .unwrap_or(0);
-        if let Some(current) = self.purpose.current_path() {
-            if entries
-                .get(self.selected)
-                .is_some_and(|e| e.path == current)
-            {
-                if let Some(i) = entries.iter().position(|e| !e.is_dir && e.path != current) {
-                    self.selected = i;
-                }
-            }
-        }
         self.dir = dir.to_owned();
         self.entries = entries;
         self.truncated = truncated;
@@ -179,7 +141,7 @@ impl Picker {
         self.preview = self
             .entry(self.selected)
             .filter(|e| !e.is_dir)
-            .map(|e| Report::open(e.path.clone()).map(|r| r.summary));
+            .map(|e| Summary::open(e.path.clone()));
     }
 
     pub fn select(&mut self, index: usize) {
@@ -276,7 +238,7 @@ mod tests {
 
     #[test]
     fn accepts_quoted_paths_with_spaces_and_non_ascii_characters() {
-        let mut picker = Picker::new(PathBuf::from("data"), Purpose::Open);
+        let mut picker = Picker::new(PathBuf::from("data"));
         picker.input = Some(String::new());
         picker.type_text("\"测试 1.JSON\"");
         picker.type_text("\nq");
@@ -289,7 +251,7 @@ mod tests {
 
     #[test]
     fn navigation_is_bounded_even_when_empty() {
-        let mut picker = Picker::new(PathBuf::from("."), Purpose::Open);
+        let mut picker = Picker::new(PathBuf::from("."));
         picker.move_by(isize::MAX);
         assert!(picker.choice().is_none());
         picker.entries.push(Entry {

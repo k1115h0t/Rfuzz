@@ -1,0 +1,159 @@
+//! Shared by keyboard dispatch, contextual hints, palette, help and mouse targets.
+use super::{
+    i18n::{self as m, Label, Lang},
+    state::{
+        app::App,
+        task::{Source, Tab},
+    },
+};
+
+macro_rules! registry {
+    ($($id:ident, $scope:ident, $label:ident, $short:ident, $key:literal $(|$alt:literal)*;)+) => {
+        #[derive(Clone,Copy,Debug,PartialEq,Eq)]
+        pub enum Cmd {$($id,)+}
+        impl Cmd {
+            pub const ALL: &'static [Self]=&[$(Self::$id,)+];
+            pub fn spec(self)->Spec{
+                match self {$(Self::$id=>Spec{scope:m::$scope,label:m::$label,short:m::$short,keys:&[$key,$($alt,)*]},)+}
+            }
+            pub fn by_key(key:&str)->Option<Self>{
+                match key { $($key $(|$alt)* => Some(Self::$id),)+ _=>None }
+            }
+        }
+    }
+}
+
+pub struct Spec {
+    pub scope: Label,
+    pub label: Label,
+    pub short: Label,
+    pub keys: &'static [&'static str],
+}
+registry! {
+    New, GLOBAL, NEW, SHORT_NEW, "Ctrl+N"|"n";
+    Open, GLOBAL, OPEN, ENTER, "o"|"Ctrl+O";
+    Path, GLOBAL, PATH, SHORT_PATH, "p"|"Ctrl+V";
+    Demo, GLOBAL, DEMO, SAMPLE, "D";
+    Overview, GLOBAL, OVERVIEW, OVERVIEW, "0"|"Alt+0";
+    Palette, GLOBAL, PALETTE, PALETTE, ":"|"Ctrl+P";
+    Help, GLOBAL, HELP, HELP, "?"|"F1";
+    Language, GLOBAL, LANGUAGE, SHORT_LANG, "l"|"L";
+    Theme, GLOBAL, THEME, SHORT_THEME, "t"|"T";
+    Ascii, GLOBAL, ASCII, ASCII, "A";
+    Collapse, GLOBAL, COLLAPSE, COLLAPSE, "\\";
+    Quit, GLOBAL, QUIT, QUIT, "q"|"Q"|"Ctrl+C";
+    Blank, TASK, BLANK, BLANK, "N";
+    Clone, TASK, CLONE, CLONE, "c";
+    Rename, TASK, RENAME, SHORT_RENAME, "F2";
+    Reload, TASK, RELOAD, SHORT_RELOAD, "r";
+    Remove, TASK, REMOVE, SHORT_REMOVE, "x"|"Del";
+    Undo, TASK, UNDO, UNDO, "u";
+    Up, TASK, UP, UP, "Shift+Up";
+    Down, TASK, DOWN, DOWN, "Shift+Down";
+    Menu, TASK, MENU, MENU, ".";
+    Setup, NAV, SETUP, SETUP, "1";
+    Results, NAV, RESULTS, RESULTS, "2";
+    Errors, NAV, ERRORS, ERRORS, "3";
+    Logs, NAV, LOGS, LOGS, "4";
+    Previous, NAV, PREVIOUS, PREVIOUS, "[";
+    Next, NAV, NEXT, NEXT, "]";
+    Focus, NAV, FOCUS, SHORT_FOCUS, "Tab"|"Shift+Tab";
+    Enter, NAV, ENTER, ENTER, "Enter";
+    Back, NAV, BACK, BACK, "Esc";
+    Move, NAV, MOVE, MOVE, "Up/Down"|"j/k";
+}
+
+impl Cmd {
+    pub fn tab(self) -> Option<Tab> {
+        match self {
+            Self::Setup => Some(Tab::Setup),
+            Self::Results => Some(Tab::Results),
+            Self::Errors => Some(Tab::Errors),
+            Self::Logs => Some(Tab::Logs),
+            _ => None,
+        }
+    }
+    pub fn disabled(self, a: &App) -> Option<Label> {
+        use Cmd::*;
+        let current = a.manager.task();
+        match self {
+            Undo if !a.manager.can_undo(a.now) => Some(m::NO_UNDO),
+            Undo => None,
+            _ if current.is_none()
+                && (self.spec().scope == m::TASK && self != Blank
+                    || self.tab().is_some()
+                    || matches!(self, Previous | Next)) =>
+            {
+                Some(m::NO_TASK)
+            }
+            Reload if !current.is_some_and(|t| matches!(t.source, Source::File(_))) => {
+                Some(m::LOCAL_ONLY)
+            }
+            Up if a.manager.current() == 0 => Some(m::EDGE),
+            Down if a.manager.current() + 1 >= a.manager.tasks.len() => Some(m::EDGE),
+            _ => None,
+        }
+    }
+    pub fn key(self) -> &'static str {
+        self.spec().keys[0]
+    }
+    pub fn matches(self, query: &str) -> Option<usize> {
+        let spec = self.spec();
+        let q = query.to_lowercase();
+        let mut score = None;
+        for s in [Lang::Zh, Lang::En].map(|l| {
+            format!(
+                "{} {} {}",
+                l.t(spec.scope),
+                l.t(spec.label),
+                spec.keys.join(" ")
+            )
+        }) {
+            let lower = s.to_lowercase();
+            let rank = if q.is_empty() {
+                0
+            } else if lower.contains(&q) {
+                1
+            } else {
+                let mut it = lower.chars();
+                if !q.chars().all(|c| it.any(|x| x == c)) {
+                    continue;
+                }
+                2
+            };
+            score = Some(rank.min(score.unwrap_or(rank)));
+        }
+        score
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    Run(Cmd),
+    Jump(usize),
+    Select(usize),
+    MenuRow(usize),
+    File(usize),
+    Move(isize),
+    Parent,
+    Filter,
+    TypePath,
+    Accept,
+    Dismiss,
+    Choice(usize),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn shortcut_registry_has_no_collisions() {
+        let mut seen = std::collections::HashSet::new();
+        for &cmd in Cmd::ALL {
+            for &key in cmd.spec().keys {
+                assert!(seen.insert(key), "{key}");
+                assert_eq!(Cmd::by_key(key), Some(cmd));
+            }
+        }
+    }
+}

@@ -1,0 +1,250 @@
+use super::super::picker::Picker;
+use super::*;
+use unicode_width::UnicodeWidthStr;
+
+impl Ui<'_, '_> {
+    fn edit(&mut self, r: Rect, prefix: &str, value: &str, cursor: usize) {
+        let prefix = format!(" {prefix} ");
+        let max = (r.width as usize).saturating_sub(prefix.width() + 1);
+        let cursor = cursor.min(value.len());
+        let mut start = 0;
+        let mut width = value[..cursor].width();
+        for (i, c) in value[..cursor].char_indices() {
+            if width <= max {
+                break;
+            }
+            width = width.saturating_sub(unicode_width::UnicodeWidthChar::width(c).unwrap_or(0));
+            start = i + c.len_utf8();
+        }
+        let offset = (prefix.width() + width) as u16;
+        self.line(
+            r,
+            vec![prefix.fg(self.th.accent), Span::raw(clean(&value[start..]))],
+        );
+        let [_, caret] = Layout::horizontal([Length(offset), Min(1)]).areas(r);
+        self.f.set_cursor_position(caret.as_position())
+    }
+    pub(super) fn dialog(&mut self, area: Rect, d: &Dialog) {
+        match d {
+            Dialog::List(kind, editor, index) => {
+                let entries = kind.items(&editor.value);
+                let typing = *kind == ListKind::Palette;
+                let h = if matches!(kind, ListKind::New | ListKind::Task) {
+                    entries.len() as u16 + 5
+                } else {
+                    24
+                };
+                let inner = self.popup(area, kind.label(), 72, h);
+                let [input, body, note, footer] = Layout::vertical([
+                    Length(if typing { 2 } else { 0 }),
+                    Min(1),
+                    Length(1),
+                    Length(1),
+                ])
+                .areas(inner);
+                if typing {
+                    self.edit(input, self.t(m::SEARCH), &editor.value, editor.cursor);
+                }
+                let range = window(*index, entries.len(), body.height);
+                if entries.is_empty() {
+                    self.line(body, self.t(m::NO_ACTIONS).fg(self.th.dim));
+                }
+                for (idx, &slot) in range.clone().zip(rows(body, range.len()).iter()) {
+                    let cmd = entries[idx];
+                    let spec = cmd.spec();
+                    let selected = *index == idx;
+                    let disabled = cmd.disabled(self.a).is_some();
+                    let key = spec.keys.join(" / ");
+                    let col = if disabled { self.th.dim } else { self.th.text };
+                    let prefix = if matches!(kind, ListKind::Help | ListKind::Palette) {
+                        format!(" {:<10}", self.t(spec.scope))
+                    } else {
+                        " ".to_owned()
+                    };
+                    let line = Line::from(vec![
+                        self.mark(selected).fg(self.th.accent),
+                        prefix.fg(self.th.dim),
+                        self.t(spec.label).fg(col),
+                    ]);
+                    let [label, keys] =
+                        Layout::horizontal([Min(1), Length(key.len() as u16 + 2)]).areas(slot);
+                    self.line(
+                        label,
+                        if selected {
+                            line.style(self.th.selected())
+                        } else {
+                            line
+                        },
+                    );
+                    self.line(
+                        keys,
+                        Line::from(format!("{key} ").fg(if disabled {
+                            self.th.dim
+                        } else {
+                            self.th.accent
+                        }))
+                        .right_aligned(),
+                    );
+                    self.bind(slot, Action::MenuRow(idx));
+                }
+                self.scroll(body, entries.len(), *index);
+                if let Some(reason) = entries.get(*index).and_then(|c| c.disabled(self.a)) {
+                    self.line(note, format!(" {}", self.t(reason)).fg(self.th.warn));
+                }
+                self.buttons(
+                    footer,
+                    &[
+                        ("Enter", m::CONFIRM, Action::Accept),
+                        ("Esc", m::BACK, Action::Dismiss),
+                    ],
+                    true,
+                )
+            }
+            Dialog::Rename(editor) => {
+                let body = self.popup(area, m::RENAME, 66, 6);
+                let [input, _, buttons] =
+                    Layout::vertical([Length(1), Min(0), Length(1)]).areas(body);
+                self.edit(input, self.t(m::NAME), &editor.value, editor.cursor);
+                self.buttons(
+                    buttons,
+                    &[
+                        ("Enter", m::CONFIRM, Action::Accept),
+                        ("Esc", m::CANCEL, Action::Dismiss),
+                    ],
+                    true,
+                );
+            }
+            Dialog::Detail => {
+                let body = self.popup(area, m::DETAIL, 62, 14);
+                if let Some(t) = self.a.manager.task() {
+                    self.detail(body, t)
+                }
+            }
+            Dialog::Confirm(command, selection) => {
+                let quit = *command == Cmd::Quit;
+                let body = self.popup(area, if quit { m::QUIT_TITLE } else { m::REMOVE }, 66, 12);
+                let [info, names, footer] =
+                    Layout::vertical([Length(2), Min(0), Length(1)]).areas(body);
+                self.line(
+                    info,
+                    format!(
+                        " {}",
+                        self.t(if quit { m::QUIT_HINT } else { m::KEEP_FILES })
+                    )
+                    .fg(self.th.warn),
+                );
+                let mut items = vec![];
+                for t in &self.a.manager.tasks {
+                    if (quit && t.dirty)
+                        || (!quit && self.a.manager.task().is_some_and(|cur| cur.id == t.id))
+                    {
+                        items.push(Line::from(format!("  {}", clean(&t.label(self.a.lang)))));
+                    }
+                }
+                self.f.render_widget(Paragraph::new(items), names);
+                let buttons = Layout::horizontal([Fill(1), Fill(1)]).split(footer);
+                for (i, l) in [m::CANCEL, command.spec().label].into_iter().enumerate() {
+                    let line = Line::from(format!(" {} {}", self.mark(i == *selection), self.t(l)));
+                    self.line(
+                        buttons[i],
+                        if i == *selection {
+                            line.style(self.th.selected())
+                        } else {
+                            line
+                        },
+                    );
+                    self.bind(buttons[i], Action::Choice(i));
+                }
+            }
+        }
+    }
+    pub(super) fn picker(&mut self, area: Rect, p: &Picker) {
+        let inside = self.popup(area, m::OPEN, 80, 24);
+        let [dir, input, body, preview, footer] =
+            Layout::vertical([Length(1), Length(1), Min(0), Length(2), Length(1)]).areas(inside);
+        self.line(
+            dir,
+            format!(
+                " {}  {}",
+                self.t(m::FOLDER),
+                clean(&p.dir.to_string_lossy())
+            )
+            .fg(self.th.dim),
+        );
+        if let Some(value) = &p.input {
+            self.edit(input, self.t(m::SHORT_PATH), value, p.cursor);
+        } else if let Some(value) = &p.filter {
+            self.edit(input, "/", value, p.cursor);
+        } else {
+            self.line(
+                input,
+                format!(" {}   {}", self.t(m::SHORT_PATH), self.t(m::CHOOSE)).fg(self.th.dim),
+            )
+        }
+        self.bind(input, Action::TypePath);
+        let range = window(p.selected, p.len(), body.height);
+        if range.is_empty() && p.input.is_none() {
+            self.line(body, self.t(m::NO_FILES).fg(self.th.warn));
+        }
+        for (i, &slot) in range.clone().zip(rows(body, range.len()).iter()) {
+            let Some(entry) = p.entry(i) else { continue };
+            let active = i == p.selected && p.input.is_none();
+            let label = entry.path.file_name().unwrap_or_default().to_string_lossy();
+            let line = Line::from(vec![
+                self.mark(active).fg(self.th.accent),
+                format!(" {}{}", clean(&label), if entry.is_dir { "/" } else { "" }).fg(
+                    if entry.is_dir {
+                        self.th.info
+                    } else {
+                        self.th.text
+                    },
+                ),
+            ]);
+            self.line(
+                slot,
+                if active {
+                    line.style(self.th.selected())
+                } else {
+                    line
+                },
+            );
+            self.bind(slot, Action::File(i));
+        }
+        self.scroll(body, p.len(), p.selected);
+        let [one, two] = Layout::vertical([Length(1), Length(1)]).areas(preview);
+        if p.truncated {
+            self.line(one, self.t(m::TOO_MANY).fg(self.th.warn));
+        }
+        if p.input.is_some() {
+            self.line(two, self.t(m::PASTE_HINT).fg(self.th.dim));
+        } else {
+            match &p.preview {
+                Some(Ok(s)) => self.line(
+                    two,
+                    format!(
+                        " {}   {} {}   {} {}",
+                        self.t(m::PREVIEW),
+                        self.t(m::DONE),
+                        number(s.completed),
+                        self.t(m::ERRORS),
+                        number(s.errors)
+                    )
+                    .fg(self.th.info),
+                ),
+                Some(Err(e)) => self.line(two, e.message(self.a.lang).fg(self.th.bad)),
+                None => {}
+            }
+        }
+        self.buttons(
+            footer,
+            &[
+                ("Enter", m::ENTER, Action::Accept),
+                ("Esc", m::BACK, Action::Dismiss),
+                ("/", m::FILTER, Action::Filter),
+                ("p", m::SHORT_PATH, Action::TypePath),
+                ("<", m::PARENT, Action::Parent),
+            ],
+            false,
+        );
+    }
+}

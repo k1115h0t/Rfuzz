@@ -5,11 +5,11 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-use super::Lang;
+use super::i18n::{self as m, Lang};
 
 const MAX_BYTES: u64 = 1024 * 1024;
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, serde::Serialize, Default)]
 pub(super) struct Summary {
     pub total: u64,
     pub completed: u64,
@@ -21,7 +21,7 @@ pub(super) struct Summary {
     pub error_counts: Option<ErrorCounts>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, serde::Serialize, Default)]
 pub(super) struct ErrorCounts {
     pub timeout: u64,
     pub dns: u64,
@@ -33,25 +33,7 @@ pub(super) struct ErrorCounts {
     pub other: u64,
 }
 
-pub(super) enum Source {
-    File(PathBuf),
-    ExampleA,
-    ExampleB,
-}
-
-pub(super) struct Report {
-    pub source: Source,
-    pub summary: Summary,
-}
-
-impl Report {
-    pub fn path(&self) -> Option<&Path> {
-        match &self.source {
-            Source::File(path) => Some(path),
-            _ => None,
-        }
-    }
-
+impl Summary {
     pub fn open(path: PathBuf) -> Result<Self, Issue> {
         check_path(&path)?;
         let meta = fs::symlink_metadata(&path)?;
@@ -72,43 +54,29 @@ impl Report {
         if !file.metadata()?.is_file() {
             return Err(Issue::NotFile);
         }
-        Ok(Self {
-            source: Source::File(path),
-            summary: decode(file)?,
-        })
+        decode(file)
     }
-
-    pub fn demo(baseline: bool) -> Self {
-        let (completed, matched, filtered, timeout, connect, dns) = if baseline {
-            (960, 308, 632, 11, 5, 4)
-        } else {
-            (1000, 172, 820, 5, 2, 1)
+    pub fn sample(index: usize) -> Self {
+        let (total, completed, matched, timeout, connect, dns) = match index % 3 {
+            0 => (1000, 1000, 172, 5, 2, 1),
+            1 => (1000, 960, 308, 11, 5, 4),
+            _ => (1500, 1500, 210, 2, 1, 0),
         };
+        let errors = timeout + connect + dns;
         Self {
-            source: if baseline {
-                Source::ExampleB
-            } else {
-                Source::ExampleA
-            },
-            summary: Summary {
-                total: 1000,
-                completed,
-                requests: completed,
-                matched,
-                filtered,
-                errors: timeout + connect + dns,
-                skipped: 0,
-                error_counts: Some(ErrorCounts {
-                    timeout,
-                    connect,
-                    dns,
-                    tls: 0,
-                    redirect: 0,
-                    file_descriptor: 0,
-                    request: 0,
-                    other: 0,
-                }),
-            },
+            total,
+            completed,
+            requests: completed,
+            matched,
+            filtered: completed - matched - errors,
+            errors,
+            skipped: 0,
+            error_counts: Some(ErrorCounts {
+                timeout,
+                connect,
+                dns,
+                ..Default::default()
+            }),
         }
     }
 }
@@ -164,27 +132,16 @@ impl From<io::Error> for Issue {
 impl Issue {
     pub fn message(&self, lang: Lang) -> String {
         use io::ErrorKind::*;
-        match self {
-            Self::NotFile => lang.t("请选择本地普通文件", "Choose a regular local file"),
-            Self::TooLarge => lang.t(
-                "文件超过 1 MiB，请选择摘要",
-                "File exceeds 1 MiB. Choose a summary",
-            ),
-            Self::WrongFormat => lang.t(
-                "格式不符，请选择 Rfuzz 摘要 JSON",
-                "Expected an Rfuzz summary JSON file",
-            ),
-            Self::InvalidJson(line, column) => {
-                return match lang {
-                    Lang::Zh => format!("JSON 无效，第 {line} 行第 {column} 列"),
-                    Lang::En => format!("Invalid JSON at line {line}, column {column}"),
-                }
-            }
-            Self::Io(NotFound) => lang.t("未找到文件或目录", "File or folder not found"),
-            Self::Io(PermissionDenied) => lang.t("没有读取权限", "Permission denied"),
-            Self::Io(_) => lang.t("读取失败，请检查路径", "Cannot read this path"),
-        }
-        .to_owned()
+        let label = match self {
+            Self::NotFile => m::NOT_FILE,
+            Self::TooLarge => m::TOO_LARGE,
+            Self::WrongFormat => m::FORMAT,
+            Self::InvalidJson(r, c) => return format!("{} {r} / {c}", lang.t(m::INVALID)),
+            Self::Io(NotFound) => m::NOT_FOUND,
+            Self::Io(PermissionDenied) => m::DENIED,
+            Self::Io(_) => m::CANNOT_READ,
+        };
+        lang.t(label).to_owned()
     }
 }
 

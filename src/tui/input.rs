@@ -33,6 +33,12 @@ fn newline(event: &Event) -> bool {
 }
 
 impl Input {
+    pub fn poll(&self, timeout: Duration) -> io::Result<bool> {
+        if !self.pending.is_empty() {
+            return Ok(true);
+        }
+        event::poll(timeout)
+    }
     pub fn read(&mut self, typing: bool) -> io::Result<Event> {
         if let Some(event) = self.pending.pop_front() {
             return Ok(event);

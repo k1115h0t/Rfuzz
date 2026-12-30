@@ -1,0 +1,196 @@
+use super::super::{
+    action::{Action, Cmd},
+    i18n::{self as m, Label},
+    picker::MAX_INPUT,
+};
+use super::app::App;
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+#[derive(Default)]
+pub struct Editor {
+    pub value: String,
+    pub cursor: usize,
+}
+impl Editor {
+    pub fn new(value: String) -> Self {
+        let cursor = value.len();
+        Self { value, cursor }
+    }
+    pub fn insert(&mut self, text: &str) -> bool {
+        if self.value.len() + text.len() > MAX_INPUT || text.chars().any(char::is_control) {
+            return false;
+        }
+        self.value.insert_str(self.cursor, text);
+        self.cursor += text.len();
+        true
+    }
+    pub fn key(&mut self, k: KeyEvent) -> bool {
+        use KeyCode::*;
+        let c = self.cursor;
+        let prev = self.value[..c]
+            .char_indices()
+            .next_back()
+            .map_or(0, |(i, _)| i);
+        let next = c + self.value[c..].chars().next().map_or(0, char::len_utf8);
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        match k.code {
+            Char('u' | 'U') if ctrl => {
+                self.value.clear();
+                self.cursor = 0;
+            }
+            Char(ch) if !ctrl && !k.modifiers.contains(KeyModifiers::ALT) => {
+                return self.insert(&ch.to_string())
+            }
+            Left => self.cursor = prev,
+            Right => self.cursor = next,
+            Home => self.cursor = 0,
+            End => self.cursor = self.value.len(),
+            Backspace => {
+                self.value.replace_range(prev..c, "");
+                self.cursor = prev;
+            }
+            Delete => self.value.replace_range(c..next, ""),
+            _ => {}
+        }
+        true
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ListKind {
+    New,
+    Task,
+    Help,
+    Palette,
+}
+impl ListKind {
+    pub fn label(self) -> Label {
+        match self {
+            Self::New => m::NEW,
+            Self::Task => m::MENU,
+            Self::Help => m::HELP,
+            Self::Palette => m::PALETTE,
+        }
+    }
+    pub fn items(self, query: &str) -> Vec<Cmd> {
+        use Cmd::*;
+        if self == Self::New {
+            return vec![Blank, Clone, Open, Path, Demo];
+        }
+        if self == Self::Task {
+            return vec![Rename, Clone, Reload, Up, Down, Remove];
+        }
+        let mut entries: Vec<_> = Cmd::ALL
+            .iter()
+            .copied()
+            .filter_map(|cmd| cmd.matches(query).map(|s| (s, cmd)))
+            .collect();
+        entries.sort_by_key(|(rank, _)| *rank);
+        entries.into_iter().map(|(_, cmd)| cmd).collect()
+    }
+}
+
+pub enum Dialog {
+    List(ListKind, Editor, usize),
+    Rename(Editor),
+    Detail,
+    Confirm(Cmd, usize),
+}
+
+impl App {
+    pub fn list(&mut self, kind: ListKind) {
+        self.dialog = Some(Dialog::List(kind, Editor::default(), 0));
+    }
+    pub fn editing(&mut self) -> Option<&mut Editor> {
+        match &mut self.dialog {
+            Some(Dialog::List(ListKind::Palette, editor, index)) => {
+                *index = 0;
+                Some(editor)
+            }
+            Some(Dialog::Rename(editor)) => Some(editor),
+            _ => None,
+        }
+    }
+    pub fn dialog_action(&mut self, action: Action) {
+        if action == Action::Dismiss {
+            self.dialog = None;
+            return;
+        }
+        let mut accept = action == Action::Accept;
+        match &mut self.dialog {
+            Some(Dialog::List(kind, editor, index)) => {
+                let items = kind.items(&editor.value);
+                match action {
+                    Action::Move(n) => {
+                        *index = index
+                            .saturating_add_signed(n)
+                            .min(items.len().saturating_sub(1))
+                    }
+                    Action::MenuRow(r) => {
+                        *index = r;
+                        accept = true
+                    }
+                    _ => (),
+                }
+                if accept {
+                    let Some(&cmd) = items.get(*index) else {
+                        return;
+                    };
+                    if let Some(why) = cmd.disabled(self) {
+                        self.fail(why);
+                        return;
+                    }
+                    self.dialog = None;
+                    self.command(cmd);
+                }
+            }
+            Some(Dialog::Confirm(cmd, index)) => {
+                match action {
+                    Action::Move(_) => *index = 1 - *index,
+                    Action::Choice(r) => {
+                        *index = r;
+                        accept = true
+                    }
+                    _ => {}
+                }
+                if accept {
+                    let command = *cmd;
+                    let confirmed = *index == 1;
+                    self.dialog = None;
+                    if !confirmed {
+                        return;
+                    }
+                    match command {
+                        Cmd::Remove => {
+                            self.manager.remove(self.now);
+                            self.info(m::DELETED);
+                        }
+                        Cmd::Quit => self.quit = true,
+                        _ => {}
+                    }
+                }
+            }
+            Some(Dialog::Rename(editor)) if accept => {
+                let new_name = editor.value.trim().to_owned();
+                if new_name.is_empty() || new_name.chars().count() > 96 {
+                    self.fail(m::BAD_NAME);
+                    return;
+                }
+                if let Some(t) = self.manager.task_mut() {
+                    if t.label(self.lang) != new_name {
+                        t.name = new_name;
+                        t.dirty = true;
+                        t.log(m::RENAMED, false);
+                    }
+                }
+                self.dialog = None;
+            }
+            Some(Dialog::Detail) => match action {
+                Action::Move(n) => self.move_by(n),
+                Action::Accept => self.dialog = None,
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+}
