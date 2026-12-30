@@ -16,10 +16,12 @@ use std::{fs, time::Duration};
 
 impl App {
     pub fn typing(&self) -> bool {
-        matches!(
-            self.dialog,
-            Some(Dialog::Rename(_) | Dialog::Limit(_) | Dialog::List(ListKind::Palette, ..))
-        ) || self.picker.as_ref().is_some_and(Picker::typing)
+        matches!(&self.dialog,Some(Dialog::Save(s)) if !s.overwrite)
+            || matches!(
+                self.dialog,
+                Some(Dialog::Rename(_) | Dialog::Limit(_) | Dialog::List(ListKind::Palette, ..))
+            )
+            || self.picker.as_ref().is_some_and(Picker::typing)
     }
     pub fn key(&mut self, k: KeyEvent) {
         use KeyCode::*;
@@ -64,10 +66,20 @@ impl App {
                 return;
             }
             self.notice = None;
+            if matches!(&self.dialog,Some(Dialog::Save(s)) if !s.overwrite) && k.code == Tab {
+                self.dispatch(Action::Swap);
+                return;
+            }
             if let Some(input) = self.editing() {
                 if !input.key(k) {
                     self.fail(m::BAD_INPUT)
                 }
+                return;
+            }
+            if matches!(self.dialog, Some(Dialog::Compare(_)))
+                && matches!(k.code, Char('s' | 'S') | Tab)
+            {
+                self.dispatch(Action::Swap);
                 return;
             }
             if let Some(d) = &self.dialog {
@@ -190,7 +202,11 @@ impl App {
                 if double {
                     match action {
                         Action::File(_) => self.dispatch(Action::Accept),
-                        Action::Select(_) => self.command(Cmd::Enter),
+                        Action::Select(_) => self.dispatch(if self.dialog.is_some() {
+                            Action::Accept
+                        } else {
+                            Action::Run(Cmd::Enter)
+                        }),
                         _ => {}
                     }
                 }
@@ -199,6 +215,7 @@ impl App {
         }
     }
     pub fn browse(&mut self, direct: bool) {
+        self.pending_baseline = None;
         let mut p = Picker::new(self.dir.clone());
         if direct {
             p.input = Some(String::new());
@@ -218,7 +235,10 @@ impl App {
                 p.input = None;
                 p.cursor = 0;
             }
-            Action::Dismiss => self.picker = None,
+            Action::Dismiss => {
+                self.picker = None;
+                self.pending_baseline = None
+            }
             Action::Move(n) => p.move_by(n),
             Action::File(i) => {
                 if p.input.is_none() {

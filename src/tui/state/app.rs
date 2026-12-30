@@ -3,7 +3,7 @@ use super::super::{
     i18n::{self as m, Label, Lang},
     manager::Manager,
     picker::Picker,
-    report::Summary,
+    report::{check_path, Summary},
     ui::theme::{Mode, Theme},
 };
 use super::{
@@ -24,6 +24,7 @@ pub struct App {
     pub manager: Manager,
     pub dialog: Option<Dialog>,
     pub picker: Option<Picker>,
+    pub pending_baseline: Option<super::task::Id>,
     pub notice: Option<(String, Instant, bool)>,
     pub now: Instant,
     last_frame: Instant,
@@ -45,6 +46,7 @@ impl App {
             manager,
             dialog: None,
             picker: None,
+            pending_baseline: None,
             notice: None,
             now: Instant::now(),
             last_frame: Instant::now(),
@@ -81,19 +83,63 @@ impl App {
         dirty
     }
     pub fn open(&mut self, path: PathBuf) -> bool {
-        match Summary::open(path.clone()) {
+        if let Err(e) = check_path(&path) {
+            self.notify(e.message(self.lang), true);
+            return false;
+        }
+        if let Some(id) = self.pending_baseline {
+            if let Some(i) = self.manager.index(id) {
+                if let Source::File(p) = &self.manager.tasks[i].source {
+                    if p == &path
+                        || p.canonicalize()
+                            .is_ok_and(|orig| path.canonicalize().is_ok_and(|v| orig == v))
+                    {
+                        self.fail(m::DUPLICATE);
+                        return false;
+                    }
+                }
+            }
+        }
+        match Summary::all(&path) {
             Err(e) => {
                 self.notify(e.message(self.lang), true);
                 false
             }
             Ok(data) => {
+                if data.len() != 1 && self.pending_baseline.is_some() {
+                    self.fail(m::ONE_BASE);
+                    return false;
+                }
                 if let Some(parent) = path.parent() {
                     self.dir = parent.to_path_buf();
                 }
-                self.manager.load(Source::File(path), data);
+                let count = data.len();
+                let first = if self.manager.available_draft() {
+                    self.manager.current()
+                } else {
+                    self.manager.tasks.len()
+                };
+                for (index, summary) in data.into_iter().enumerate() {
+                    self.manager.load(Source::File(path.clone()), summary);
+                    if count > 1 {
+                        let task = self.manager.task_mut().unwrap();
+                        task.record = index;
+                        if task.name.is_empty() {
+                            task.name = format!("{} #{}", task.label(self.lang), index + 1)
+                        }
+                    }
+                }
+                if count > 1 {
+                    self.manager.row = first;
+                    self.manager.active = None;
+                }
                 self.picker = None;
                 self.sidebar = false;
-                self.info(m::LOADED);
+                if let (Some(a), Some(b)) = (self.pending_baseline.take(), self.manager.active) {
+                    self.show_comparison(a, b)
+                } else {
+                    self.info(m::LOADED);
+                }
                 true
             }
         }
@@ -105,7 +151,11 @@ impl App {
         let Source::File(path) = &task.source else {
             return;
         };
-        match Summary::open(path.clone()) {
+        match Summary::all(path).and_then(|v| {
+            v.into_iter()
+                .nth(task.record)
+                .ok_or(super::super::report::Issue::WrongFormat)
+        }) {
             Err(e) => {
                 task.log(m::CANNOT_READ, true);
                 self.notify(e.message(self.lang), true)
@@ -127,7 +177,6 @@ impl App {
             return;
         }
         self.manager.show(slot);
-        self.manager.mark_seen();
         self.sidebar = false;
     }
     pub fn tab(&mut self, tab: Tab) {
@@ -196,6 +245,8 @@ impl App {
                     .unwrap_or_default();
                 self.dialog = Some(Dialog::Rename(Editor::new(name)));
             }
+            Export => self.start_export(),
+            Compare => self.compare(),
             Mark => self.manager.mark(),
             SortNext | SortPrev => {
                 use super::overview::Column;
@@ -269,6 +320,7 @@ impl App {
             return;
         }
         if self.picker.take().is_some() {
+            self.pending_baseline = None;
             return;
         }
         if self.manager.active.is_none() && !self.manager.marks.is_empty() {

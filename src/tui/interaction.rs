@@ -315,3 +315,179 @@ fn removing_a_selection_and_undo_restore_both_rows_in_original_order() {
         ids
     )
 }
+
+#[test]
+fn selected_summaries_are_frozen_during_comparison_and_can_be_swapped() {
+    use state::dialog::Dialog;
+    let mut a = app();
+    a.manager.demo();
+    a.command(Cmd::Mark);
+    a.move_by(1);
+    a.command(Cmd::Mark);
+    a.command(Cmd::Compare);
+    let pair = |a: &App| match &a.dialog {
+        Some(Dialog::Compare(c)) => c.values(1),
+        _ => panic!("missing comparison"),
+    };
+    let (left, right, diff) = pair(&a);
+    a.advance_demos(Duration::from_secs(8));
+    assert_eq!(pair(&a), (left, right, diff));
+    key(&mut a, KeyCode::Char('s'));
+    assert_eq!(pair(&a), (right, left, diff.map(|n| -n)));
+    key(&mut a, KeyCode::Enter);
+    assert!(screen(&a, 60, 16).0.contains("变化率"));
+    key(&mut a, KeyCode::Esc);
+    assert!(matches!(a.dialog, Some(Dialog::Compare(_))));
+    key(&mut a, KeyCode::Esc);
+    assert!(a.dialog.is_none());
+}
+#[test]
+fn two_imported_summaries_keep_sign_and_missing_data() {
+    let mut a = app();
+    a.lang = Lang::En;
+    for i in 0..2 {
+        let mut s = report::Summary::sample(i);
+        if i == 1 {
+            s.error_counts = None;
+        }
+        a.manager
+            .load(state::task::Source::File(format!("{i}.json").into()), s);
+    }
+    a.jump(0);
+    a.manager.row = 0;
+    a.command(Cmd::Compare);
+    let text = screen(&a, 100, 28).0;
+    assert!(text.contains("-60.0%") && text.contains("-12"), "{text}");
+    let Some(state::dialog::Dialog::Compare(c)) = &a.dialog else {
+        panic!()
+    };
+    assert_eq!(c.values(7), (Some(5), None, None));
+}
+
+/// Only files created by this test go into this fresh directory.
+struct Sandbox(PathBuf);
+impl Sandbox {
+    fn new(case: &str) -> Self {
+        let path = env::temp_dir().join(format!(
+            "rfuzz-viewer-{}-{case}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+    fn write(&self, file: &str, value: impl AsRef<[u8]>) -> PathBuf {
+        let p = self.0.join(file);
+        std::fs::write(&p, value).unwrap();
+        p
+    }
+}
+impl Drop for Sandbox {
+    fn drop(&mut self) {
+        if let Ok(entries) = std::fs::read_dir(&self.0) {
+            for file in entries.flatten() {
+                let _ = std::fs::remove_file(file.path());
+            }
+        }
+        let _ = std::fs::remove_dir(&self.0);
+    }
+}
+#[test]
+fn aggregate_roundtrip_rejects_partial_input_and_protects_open_sources() {
+    use state::dialog::{Dialog, Editor};
+    let dir = Sandbox::new("counts");
+    let one = serde_json::to_string(&report::Summary::sample(0)).unwrap();
+    let two = serde_json::to_string(&report::Summary::sample(1)).unwrap();
+    let mut a = app();
+    assert!(!a.open(dir.write("bad.jsonl", format!("{one}\n{{\n{two}"))));
+    assert_eq!(a.manager.tasks.len(), 1);
+    assert!(a.manager.task().unwrap().data.is_none());
+    let original = format!("{one}\n{two}\n");
+    let src = dir.write("源文件.jsonl", &original);
+    assert!(a.open(src.clone()));
+    assert_eq!(a.manager.tasks.len(), 2);
+    a.command(Cmd::Mark);
+    a.move_by(1);
+    a.command(Cmd::Mark);
+    a.command(Cmd::Export);
+    let Some(Dialog::Save(s)) = &mut a.dialog else {
+        panic!()
+    };
+    s.input = Editor::new("源文件.jsonl".into());
+    key(&mut a, KeyCode::Enter);
+    assert!(matches!(&a.dialog,Some(Dialog::Save(s)) if !s.overwrite));
+    assert_eq!(std::fs::read_to_string(&src).unwrap(), original);
+    let Some(Dialog::Save(s)) = &mut a.dialog else {
+        panic!()
+    };
+    s.input = Editor::new("q.jsonl".into());
+    key(&mut a, KeyCode::Enter);
+    let path = dir.0.join("q.jsonl");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+    let imported = report::Summary::all(&path).unwrap();
+    assert_eq!(imported.len(), 2);
+    assert_eq!(imported[1].errors, 20);
+    assert!(!a.quit);
+    assert!(a.dialog.is_none());
+    a.command(Cmd::Reload);
+    assert_eq!(a.manager.task().unwrap().data.as_ref().unwrap().errors, 20);
+}
+#[test]
+fn existing_export_defaults_to_cancel_and_needs_positive_confirmation() {
+    use state::dialog::Dialog;
+    let dir = Sandbox::new("existing");
+    let path = dir.write("rfuzz-totals.csv", "keep us");
+    let mut a = app();
+    a.dir = dir.0.clone();
+    a.manager.demo();
+    a.command(Cmd::Export);
+    key(&mut a, KeyCode::Tab);
+    key(&mut a, KeyCode::Enter);
+    assert!(matches!(&a.dialog,Some(Dialog::Save(s)) if s.overwrite));
+    key(&mut a, KeyCode::Enter);
+    assert!(matches!(&a.dialog,Some(Dialog::Save(s)) if !s.overwrite));
+    key(&mut a, KeyCode::Enter);
+    key(&mut a, KeyCode::Esc);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "keep us");
+    key(&mut a, KeyCode::Enter);
+    key(&mut a, KeyCode::Right);
+    key(&mut a, KeyCode::Enter);
+    assert!(a.dialog.is_none());
+    assert!(std::fs::read_to_string(&path)
+        .unwrap()
+        .starts_with("total,completed"));
+    assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 1);
+}
+#[test]
+fn custom_label_and_log_position_survive_import_and_refresh() {
+    let dir = Sandbox::new("renamed");
+    let mut a = app();
+    let task = a.manager.task_mut().unwrap();
+    task.name = String::from("已有名称");
+    task.dirty = true;
+    let src = dir.write(
+        "one.json",
+        serde_json::to_vec(&report::Summary::sample(0)).unwrap(),
+    );
+    assert!(a.open(src));
+    assert_eq!(a.manager.tasks.len(), 1);
+    assert_eq!(a.manager.task().unwrap().label(a.lang), "已有名称");
+    a.command(Cmd::Logs);
+    a.move_by(-100);
+    a.reload();
+    assert_eq!(a.manager.task().unwrap().cursor(), 0);
+    a.move_by(100);
+    a.reload();
+    let task = a.manager.task().unwrap();
+    assert_eq!(task.cursor(), task.len() - 1);
+    a.command(Cmd::Mark);
+    a.command(Cmd::Blank);
+    a.jump(0);
+    a.command(Cmd::Mark);
+    a.move_by(-1);
+    a.command(Cmd::Mark);
+    assert!(Cmd::Export.disabled(&a).is_some());
+}

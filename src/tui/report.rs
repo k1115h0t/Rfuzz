@@ -35,27 +35,68 @@ pub(super) struct ErrorCounts {
 
 impl Summary {
     pub fn open(path: PathBuf) -> Result<Self, Issue> {
-        check_path(&path)?;
-        let meta = fs::symlink_metadata(&path)?;
-        if !meta.is_file() {
-            return Err(Issue::NotFile);
-        }
-        if meta.len() > MAX_BYTES {
-            return Err(Issue::TooLarge);
-        }
-        let mut options = File::options();
-        options.read(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
-        }
-        let file = options.open(&path)?;
-        if !file.metadata()?.is_file() {
-            return Err(Issue::NotFile);
-        }
-        decode(file)
+        Self::all(&path)?
+            .into_iter()
+            .next()
+            .ok_or(Issue::WrongFormat)
     }
+    pub fn all(path: &Path) -> Result<Vec<Self>, Issue> {
+        let bytes = local_bytes(path)?;
+        if is_jsonl(path) {
+            parse_lines(&bytes)
+        } else {
+            decode(&bytes[..]).map(|s| vec![s])
+        }
+    }
+}
+
+pub fn is_jsonl(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|x| x.eq_ignore_ascii_case("jsonl"))
+}
+
+pub fn local_bytes(path: &Path) -> Result<Vec<u8>, Issue> {
+    check_path(path)?;
+    let meta = fs::symlink_metadata(path)?;
+    if !meta.is_file() {
+        return Err(Issue::NotFile);
+    }
+    if meta.len() > MAX_BYTES {
+        return Err(Issue::TooLarge);
+    }
+    let mut options = File::options();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    }
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(Issue::NotFile);
+    }
+    limited(file)
+}
+fn parse_lines(bytes: &[u8]) -> Result<Vec<Summary>, Issue> {
+    let mut records = vec![];
+    for (i, line) in bytes.split(|&b| b == b'\n').enumerate() {
+        if line.iter().all(u8::is_ascii_whitespace) {
+            continue;
+        }
+        if records.len() >= 1024 {
+            return Err(Issue::TooManyRows);
+        }
+        records.push(decode(line).map_err(|e| match e {
+            Issue::InvalidJson(_, c) => Issue::InvalidJson(i + 1, c),
+            e => e,
+        })?);
+    }
+    if records.is_empty() {
+        return Err(Issue::WrongFormat);
+    }
+    Ok(records)
+}
+impl Summary {
     pub fn sample(index: usize) -> Self {
         let (total, completed, matched, timeout, connect, dns) = match index % 3 {
             0 => (1000, 1000, 172, 5, 2, 1),
@@ -97,13 +138,17 @@ pub(super) fn check_path(path: &Path) -> Result<(), Issue> {
     Ok(())
 }
 
-fn decode(reader: impl Read) -> Result<Summary, Issue> {
+fn limited(reader: impl Read) -> Result<Vec<u8>, Issue> {
     // The file may grow between the metadata check and the actual read.
     let mut bytes = Vec::new();
     reader.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_BYTES {
         return Err(Issue::TooLarge);
     }
+    Ok(bytes)
+}
+fn decode(reader: impl Read) -> Result<Summary, Issue> {
+    let bytes = limited(reader)?;
     let json = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
     serde_json::from_slice(json).map_err(|e| {
         if e.is_data() {
@@ -119,6 +164,7 @@ pub(super) enum Issue {
     NotFile,
     TooLarge,
     WrongFormat,
+    TooManyRows,
     InvalidJson(usize, usize),
     Io(io::ErrorKind),
 }
@@ -136,6 +182,7 @@ impl Issue {
             Self::NotFile => m::NOT_FILE,
             Self::TooLarge => m::TOO_LARGE,
             Self::WrongFormat => m::FORMAT,
+            Self::TooManyRows => m::TOO_MANY_ROWS,
             Self::InvalidJson(r, c) => return format!("{} {r} / {c}", lang.t(m::INVALID)),
             Self::Io(NotFound) => m::NOT_FOUND,
             Self::Io(PermissionDenied) => m::DENIED,

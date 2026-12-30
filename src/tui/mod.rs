@@ -74,12 +74,34 @@ pub(crate) fn run() -> Result<()> {
     if args.demo {
         app.manager.demo()
     }
-    let overview = !args.open.is_empty() || args.baseline.is_some();
-    for path in args.open.into_iter().chain(args.file).chain(args.baseline) {
-        app.open(cwd.join(path));
-    }
-    if overview {
+    if !args.open.is_empty() {
+        let mut error = None;
+        for path in args.open {
+            if !app.open(cwd.join(path)) && error.is_none() {
+                error = app.notice.take();
+            }
+        }
+        if let Some((msg, _, _)) = error {
+            app.now = Instant::now();
+            app.notify(msg, true)
+        }
         app.jump(0)
+    }
+    if let Some(path) = args.file {
+        if app.open(cwd.join(path)) {
+            if let Some(base) = args.baseline {
+                if let Some(active) = app.manager.active {
+                    app.pending_baseline = Some(active);
+                    if !app.open(cwd.join(base)) {
+                        app.pending_baseline = None;
+                    }
+                    app.jump(0);
+                    app.manager.row = 0;
+                } else {
+                    app.fail(i18n::ONE_BASE)
+                }
+            }
+        }
     }
     let result = run_terminal(&mut app);
     let restore = ratatui::try_restore();

@@ -228,8 +228,10 @@ impl Picker {
 }
 
 fn is_json(path: &Path) -> bool {
-    path.extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+    super::report::is_jsonl(path)
+        || path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
 }
 
 #[cfg(test)]

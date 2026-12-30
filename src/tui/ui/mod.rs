@@ -2,6 +2,7 @@ mod chrome;
 mod overview;
 mod playback;
 use super::state::playback::Phase;
+mod compare;
 mod dialogs;
 mod layout;
 mod text;

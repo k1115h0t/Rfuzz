@@ -119,6 +119,88 @@ impl Ui<'_, '_> {
                     true,
                 );
             }
+            Dialog::Save(save) => {
+                let box_area = self.popup(
+                    area,
+                    if save.overwrite {
+                        m::OVERWRITE
+                    } else {
+                        m::EXPORT
+                    },
+                    80,
+                    10,
+                );
+                let [caption, dir, input, note, _, footer] = Layout::vertical([
+                    Length(1),
+                    Length(1),
+                    Length(1),
+                    Length(1),
+                    Min(0),
+                    Length(1),
+                ])
+                .areas(box_area);
+                let super::super::state::export::SaveData::Totals(rows) = &save.data;
+                self.line(
+                    caption,
+                    format!(
+                        " {} {}  {}",
+                        self.t(m::MARKED),
+                        rows.len(),
+                        self.t(m::FOR_EXPORT)
+                    )
+                    .fg(self.th.dim),
+                );
+                self.line(
+                    dir,
+                    format!(" {}", clean(&save.dir.to_string_lossy())).fg(self.th.dim),
+                );
+                if save.overwrite {
+                    self.line(
+                        input,
+                        format!(" {}", clean(&save.input.value)).fg(self.th.warn),
+                    );
+                    self.choices(footer, save.choice, m::CONFIRM)
+                } else {
+                    self.edit(
+                        input,
+                        self.t(m::FILE_PATH),
+                        &save.input.value,
+                        save.input.cursor,
+                    );
+                    self.line(note, format!(" {}", self.t(m::EXPORT_HINT)).fg(self.th.dim));
+                    self.buttons(
+                        footer,
+                        &[
+                            ("Tab", m::FORMAT_SWITCH, Action::Swap),
+                            ("Enter", m::CONFIRM, Action::Accept),
+                            ("Esc", m::BACK, Action::Dismiss),
+                        ],
+                        true,
+                    )
+                }
+            }
+            Dialog::Compare(c) => self.compare(area, c),
+            Dialog::Baseline(_, ids, index) => {
+                let inside = self.popup(area, m::BASELINE, 70, ids.len().min(15) as u16 + 4);
+                let range = window(*index, ids.len(), inside.height);
+                for (i, &slot) in range.clone().zip(rows(inside, range.len()).iter()) {
+                    let t = &self.a.manager.tasks[self.a.manager.index(ids[i]).unwrap()];
+                    let line = Line::from(format!(
+                        "{} {}",
+                        self.mark(*index == i),
+                        clean(&t.label(self.a.lang))
+                    ));
+                    self.line(
+                        slot,
+                        if *index == i {
+                            line.style(self.th.selected())
+                        } else {
+                            line
+                        },
+                    );
+                    self.bind(slot, Action::MenuRow(i))
+                }
+            }
             Dialog::Detail => {
                 let body = self.popup(area, m::DETAIL, 62, 14);
                 if let Some(t) = self.a.manager.task() {
@@ -166,24 +248,36 @@ impl Ui<'_, '_> {
                     }
                 }
                 self.f.render_widget(Paragraph::new(items), names);
-                let buttons = Layout::horizontal([Fill(1), Fill(1)]).split(footer);
-                for (i, l) in [m::CANCEL, command.spec().label].into_iter().enumerate() {
-                    let line = Line::from(format!(" {} {}", self.mark(i == *selection), self.t(l)));
-                    self.line(
-                        buttons[i],
-                        if i == *selection {
-                            line.style(self.th.selected())
-                        } else {
-                            line
-                        },
-                    );
-                    self.bind(buttons[i], Action::Choice(i));
-                }
+                self.choices(footer, *selection, command.spec().label);
             }
         }
     }
+    fn choices(&mut self, footer: Rect, selection: usize, confirm: Label) {
+        let buttons = Layout::horizontal([Fill(1), Fill(1)]).split(footer);
+        for (i, l) in [m::CANCEL, confirm].into_iter().enumerate() {
+            let line = Line::from(format!(" {} {}", self.mark(i == selection), self.t(l)));
+            self.line(
+                buttons[i],
+                if i == selection {
+                    line.style(self.th.selected())
+                } else {
+                    line
+                },
+            );
+            self.bind(buttons[i], Action::Choice(i));
+        }
+    }
     pub(super) fn picker(&mut self, area: Rect, p: &Picker) {
-        let inside = self.popup(area, m::OPEN, 80, 24);
+        let inside = self.popup(
+            area,
+            if self.a.pending_baseline.is_some() {
+                m::BASELINE
+            } else {
+                m::OPEN
+            },
+            80,
+            24,
+        );
         let [dir, input, body, preview, footer] =
             Layout::vertical([Length(1), Length(1), Min(0), Length(2), Length(1)]).areas(inside);
         self.line(

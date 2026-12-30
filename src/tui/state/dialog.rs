@@ -79,7 +79,8 @@ impl ListKind {
         }
         if self == Self::Task {
             return vec![
-                Rename, Clone, Reload, Pause, Stop, Faster, Slower, Restart, Up, Down, Remove,
+                Rename, Clone, Reload, Export, Pause, Stop, Faster, Slower, Restart, Up, Down,
+                Remove,
             ];
         }
         let mut entries: Vec<_> = Cmd::ALL
@@ -96,6 +97,9 @@ pub enum Dialog {
     List(ListKind, Editor, usize),
     Rename(Editor),
     Limit(Editor),
+    Save(super::export::Save),
+    Compare(Box<super::compare::Comparison>),
+    Baseline(super::task::Id, Vec<super::task::Id>, usize),
     Detail,
     Confirm(Cmd, usize),
 }
@@ -106,6 +110,7 @@ impl App {
     }
     pub fn editing(&mut self) -> Option<&mut Editor> {
         match &mut self.dialog {
+            Some(Dialog::Save(save)) if !save.overwrite => Some(&mut save.input),
             Some(Dialog::List(ListKind::Palette, editor, index)) => {
                 *index = 0;
                 Some(editor)
@@ -116,11 +121,59 @@ impl App {
     }
     pub fn dialog_action(&mut self, action: Action) {
         if action == Action::Dismiss {
+            if let Some(Dialog::Save(s)) = &mut self.dialog {
+                if s.overwrite {
+                    s.overwrite = false;
+                    return;
+                }
+            }
+            if let Some(Dialog::Compare(c)) = &mut self.dialog {
+                if c.detail {
+                    c.detail = false;
+                    return;
+                }
+            }
             self.dialog = None;
             return;
         }
         let mut accept = action == Action::Accept;
         match &mut self.dialog {
+            Some(Dialog::Save(save)) => {
+                if save.overwrite {
+                    match action {
+                        Action::Move(_) => save.choice = 1 - save.choice,
+                        Action::Choice(i) => {
+                            save.choice = i;
+                            accept = true
+                        }
+                        _ => (),
+                    }
+                    if accept && save.choice == 0 {
+                        save.overwrite = false;
+                        return;
+                    }
+                } else if action == Action::Swap {
+                    save.next_format()
+                }
+                if accept {
+                    self.write_save()
+                }
+            }
+            Some(Dialog::Compare(pair)) => pair.act(action),
+            Some(Dialog::Baseline(first, ids, index)) => {
+                match action {
+                    Action::Move(n) => *index = index.saturating_add_signed(n).min(ids.len() - 1),
+                    Action::MenuRow(i) => {
+                        *index = i;
+                        accept = true
+                    }
+                    _ => {}
+                }
+                if accept {
+                    let (left, right) = (*first, ids[*index]);
+                    self.show_comparison(left, right)
+                }
+            }
             Some(Dialog::List(kind, editor, index)) => {
                 let items = kind.items(&editor.value);
                 match action {

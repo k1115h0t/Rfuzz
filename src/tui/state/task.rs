@@ -38,6 +38,7 @@ pub struct Task {
     pub name: String,
     pub source: Source,
     pub data: Option<Summary>,
+    pub record: usize,
     pub playback: Option<super::playback::Playback>,
     pub tab: Tab,
     pub cursors: [usize; 4],
@@ -54,6 +55,7 @@ impl Task {
             name: String::new(),
             source: Source::Blank,
             data: None,
+            record: 0,
             playback: None,
             tab: Tab::Setup,
             cursors: [0; 4],
@@ -90,15 +92,20 @@ impl Task {
         }
     }
     pub fn log(&mut self, label: Label, warning: bool) {
+        let cursor = &mut self.cursors[Tab::Logs as usize];
+        let following = *cursor + 1 >= self.logs.len();
         if self.logs.len() == 5000 {
             self.logs.remove(0);
+            *cursor = cursor.saturating_sub(1);
         }
         self.logs.push(Log {
             elapsed: self.created.elapsed().as_secs(),
             label,
             warning,
         });
-        self.cursors[Tab::Logs as usize] = self.logs.len() - 1;
+        if following {
+            *cursor = self.logs.len() - 1;
+        }
     }
     pub fn cursor(&self) -> usize {
         self.cursors[self.tab as usize]

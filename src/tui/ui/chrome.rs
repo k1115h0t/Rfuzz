@@ -74,16 +74,18 @@ impl Ui<'_, '_> {
             &[Move, Enter, New, Rename, Remove, Menu, Focus, Quit]
         } else if m.active.is_none() {
             if m.task().is_some_and(Task::in_progress) {
-                &[Enter, Mark, Pause, Stop, New, SortNext, Menu, Quit]
+                &[Enter, Mark, Compare, Pause, Stop, New, SortNext, Menu, Quit]
             } else {
-                &[Move, Enter, Mark, New, Open, SortNext, Demo, Menu, Quit]
+                &[
+                    Move, Enter, Mark, Compare, Export, New, Open, SortNext, Demo, Menu, Quit,
+                ]
             }
         } else if m.task().is_some_and(|t| t.tab == Tab::Setup) {
             &[Enter, Open, Path, Demo, Overview, New, Quit]
         } else if m.task().is_some_and(Task::in_progress) {
             &[Pause, Stop, Enter, Overview, Menu, Quit]
         } else {
-            &[Move, Enter, Overview, Menu, Open, New, Quit]
+            &[Move, Enter, Overview, Export, Menu, Open, New, Quit]
         };
         self.hints(base, hints, false)
     }

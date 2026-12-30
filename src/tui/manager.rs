@@ -62,6 +62,7 @@ impl Manager {
             .map(|t| t.id);
         if self.active.is_some() {
             self.row = slot - 1;
+            self.mark_seen();
         }
     }
     pub fn fresh(&mut self) -> Task {
@@ -73,13 +74,16 @@ impl Manager {
         self.show(self.tasks.len());
     }
     pub fn empty_slot(&self) -> bool {
+        self.available_draft() && self.task().is_some_and(|t| !t.dirty)
+    }
+    pub fn available_draft(&self) -> bool {
         self.active.is_some()
             && self
                 .task()
-                .is_some_and(|t| t.data.is_none() && t.source == Source::Blank && !t.dirty)
+                .is_some_and(|t| t.data.is_none() && t.source == Source::Blank)
     }
     pub fn load(&mut self, source: Source, summary: Summary) {
-        if !self.empty_slot() {
+        if !self.available_draft() {
             let task = self.fresh();
             self.append(task);
         }
@@ -94,6 +98,7 @@ impl Manager {
         if let Some(original) = self.task().filter(|_| clone) {
             new.name = format!("{} {}", original.label(lang), lang.t(m::COPY));
             new.source = original.source.clone();
+            new.record = original.record;
             new.dirty = true;
             new.log(m::CLONED, false);
         }

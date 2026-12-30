@@ -43,6 +43,8 @@ registry! {
     Collapse, GLOBAL, COLLAPSE, COLLAPSE, "\\";
     PauseAll, GLOBAL, PAUSE_ALL, PAUSE_ALL, "P";
     Limit, GLOBAL, LIMIT, LIMIT, "F8";
+    Export, TASK, EXPORT, SHORT_EXPORT, "e";
+    Compare, OVERVIEW, COMPARE, SHORT_COMPARE, "d";
     Mark, OVERVIEW, MARK, MARK_SHORT, "m";
     SortNext, OVERVIEW, SORT, SORT_SHORT, ">";
     SortPrev, OVERVIEW, SORT_BACK, SORT_SHORT, "<";
@@ -87,6 +89,16 @@ impl Cmd {
         use Cmd::*;
         let current = a.manager.task();
         match self {
+            Export
+                if current.is_none()
+                    || a.manager
+                        .tasks
+                        .iter()
+                        .any(|t| t.data.is_none() && a.manager.in_selection(t.id)) =>
+            {
+                Some(m::NO_EXPORT)
+            }
+            Compare => a.compare_disabled(),
             Mark | SortNext | SortPrev if a.manager.active.is_some() => Some(m::ONLY_OVERVIEW),
             Mark if current.is_none() => Some(m::NO_TASK),
             PauseAll if !a.manager.tasks.iter().any(|t| t.in_progress()) => Some(m::PLAY_FIRST),
@@ -169,6 +181,7 @@ impl Cmd {
 pub enum Action {
     Run(Cmd),
     Jump(usize),
+    Swap,
     Sort(super::state::overview::Column),
     MarkRow(usize),
     Select(usize),
