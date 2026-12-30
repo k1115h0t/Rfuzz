@@ -64,9 +64,56 @@ struct Args {
     /// 对比基准 / Baseline for comparison
     #[arg(requires = "file")]
     baseline: Option<PathBuf>,
-    /// 预填任务的 CLI 参数 / CLI flags to prefill a task draft
-    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+    /// 预填任务的 CLI 参数（跟在 -- 后，或直接传 rfuzz CLI 参数）/ CLI flags to prefill a task draft
+    #[arg(last = true)]
     cli_args: Vec<String>,
+}
+
+fn split_tui_and_cli_args(raw: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
+    let mut out = Vec::with_capacity(raw.len() + 1);
+    let mut iter = raw.into_iter().peekable();
+    if let Some(first) = iter.next() {
+        out.push(first);
+    }
+    let mut saw_double_dash = false;
+    while let Some(arg) = iter.next() {
+        if saw_double_dash {
+            out.push(arg);
+            continue;
+        }
+        let s = arg.to_string_lossy();
+        if s == "--" {
+            saw_double_dash = true;
+            out.push(arg);
+            continue;
+        }
+        let is_tui_flag = matches!(
+            s.as_ref(),
+            "--lang"
+                | "--theme"
+                | "--ascii"
+                | "--max-running"
+                | "--demo"
+                | "--open"
+                | "--session"
+                | "--autostart"
+                | "-h"
+                | "--help"
+                | "-V"
+                | "--version"
+        ) || s.starts_with("--lang=")
+            || s.starts_with("--theme=")
+            || s.starts_with("--max-running=")
+            || s.starts_with("--session=");
+        if s.starts_with('-') && !is_tui_flag {
+            saw_double_dash = true;
+            out.push("--".into());
+            out.push(arg);
+            continue;
+        }
+        out.push(arg);
+    }
+    out
 }
 
 pub(crate) fn requested() -> bool {
@@ -79,11 +126,14 @@ fn interactive() -> bool {
     io::stdin().is_terminal() && io::stdout().is_terminal()
 }
 pub(crate) fn run() -> Result<()> {
-    let args = if requested() {
-        Args::parse_from(std::iter::once("rfuzz tui".into()).chain(env::args_os().skip(2)))
+    let raw: Vec<std::ffi::OsString> = if requested() {
+        std::iter::once("rfuzz tui".into())
+            .chain(env::args_os().skip(2))
+            .collect()
     } else {
-        Args::parse()
+        env::args_os().collect()
     };
+    let args = Args::parse_from(split_tui_and_cli_args(raw));
     let lang = args.lang.unwrap_or_else(Lang::detect);
     if !interactive() {
         bail!("{}", lang.t(i18n::TERMINAL));
@@ -185,8 +235,11 @@ mod tests {
     use super::*;
     #[test]
     fn tui_accepts_own_flags_and_forwards_cli_args() {
-        let seeded = Args::try_parse_from(["tui", "-u", "https://example.com/FUZZ", "--rate", "1"])
-            .unwrap();
+        let raw = ["tui", "-u", "https://example.com/FUZZ", "--rate", "1"]
+            .into_iter()
+            .map(std::ffi::OsString::from)
+            .collect();
+        let seeded = Args::try_parse_from(split_tui_and_cli_args(raw)).unwrap();
         assert_eq!(
             seeded.cli_args,
             vec!["-u", "https://example.com/FUZZ", "--rate", "1"]

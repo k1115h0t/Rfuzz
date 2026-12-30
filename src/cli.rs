@@ -543,6 +543,8 @@ where
         "-fl",
         "-mr",
         "-fr",
+        "-mhr",
+        "-fhr",
         "-mt",
         "-ft",
         "-mmode",

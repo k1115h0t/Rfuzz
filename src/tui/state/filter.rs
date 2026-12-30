@@ -108,11 +108,20 @@ impl ResultFilter {
                 filter.lines.push(NumSpec::parse(v, neg)?);
             } else if let Some(v) = body.strip_prefix("t:") {
                 filter.time.push(NumSpec::parse(v, neg)?);
-            } else if let Some(pat) = token
-                .strip_prefix("re:/")
-                .and_then(|s| s.strip_suffix('/'))
-            {
-                let re = Regex::new(pat).map_err(|e| format!("invalid regex: {e}"))?;
+            } else if let Some(rest) = token.strip_prefix("re:/") {
+                let (pat, ci) = if let Some(p) = rest.strip_suffix("/i") {
+                    (p, true)
+                } else if let Some(p) = rest.strip_suffix('/') {
+                    (p, false)
+                } else {
+                    return Err(format!("invalid regex syntax: {token}"));
+                };
+                let expr = if ci {
+                    format!("(?i){pat}")
+                } else {
+                    pat.to_string()
+                };
+                let re = Regex::new(&expr).map_err(|e| format!("invalid regex: {e}"))?;
                 filter.regex = Some(re);
             } else if !token.is_empty() {
                 filter.terms.push(token.to_ascii_lowercase());

@@ -1026,6 +1026,19 @@ impl App {
         let Some(t) = self.manager.task() else { return };
         match t.tab {
             Tab::Setup => {
+                if t.form.is_empty() && t.data.is_none() && t.playback.is_none() {
+                    match &t.source {
+                        Source::File(_) => {
+                            self.reload();
+                            return;
+                        }
+                        Source::Sample(_) => {
+                            self.command(Cmd::PlaySample);
+                            return;
+                        }
+                        _ => {}
+                    }
+                }
                 if t.form_pane == 0 {
                     if let Some(t) = self.manager.task_mut() {
                         t.form_pane = 1;
