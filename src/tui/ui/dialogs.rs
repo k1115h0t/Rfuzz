@@ -57,7 +57,12 @@ impl Ui<'_, '_> {
                     let key = spec.keys.join(" / ");
                     let col = if disabled { self.th.dim } else { self.th.text };
                     let prefix = if matches!(kind, ListKind::Help | ListKind::Palette) {
-                        format!(" {:<10}", self.t(spec.scope))
+                        let scope = self.t(spec.scope);
+                        format!(
+                            " {}{}",
+                            scope,
+                            " ".repeat(11usize.saturating_sub(scope.width()))
+                        )
                     } else {
                         " ".to_owned()
                     };
@@ -68,14 +73,11 @@ impl Ui<'_, '_> {
                     ]);
                     let [label, keys] =
                         Layout::horizontal([Min(1), Length(key.len() as u16 + 2)]).areas(slot);
-                    self.line(
-                        label,
-                        if selected {
-                            line.style(self.th.selected())
-                        } else {
-                            line
-                        },
-                    );
+                    if selected {
+                        self.f
+                            .render_widget(Block::new().style(self.th.selected()), slot);
+                    }
+                    self.line(label, line);
                     self.line(
                         keys,
                         Line::from(format!("{key} ").fg(if disabled {

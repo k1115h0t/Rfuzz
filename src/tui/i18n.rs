@@ -308,4 +308,9 @@ labels! {
     PALETTE_LINE => "用中文或英文搜索", "Search in EN or ZH";
     FILE_LINE => "刷新当前记录", "Refresh this record";
     LOAD_LINE => "按原有顺序恢复草稿", "Restore draft order";
+    EDIT_TIP => "Ctrl+U 清空输入   Enter 确认   Esc 返回", "Ctrl+U Clear   Enter Confirm   Esc Back";
+    CONFIRM_TIP => "左右键切换选项   Enter 确认   Esc 返回", "Left/Right Choose   Enter Confirm   Esc Back";
+    COMPARE_TIP => "上下键选指标   s 交换   Enter 详情   Esc 返回", "Up/Down Move   s Swap   Enter Details   Esc Back";
+    MENU_TIP => "上下键移动   Enter 选择   Esc 返回", "Up/Down Move   Enter Select   Esc Back";
+    ROW_FORMAT => "以下行号缺少有效的汇总数字", "Invalid aggregate counts on line";
 }

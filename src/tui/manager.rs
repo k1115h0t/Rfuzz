@@ -110,12 +110,18 @@ impl Manager {
         } else {
             self.tasks.len()
         };
+        let occupied = self
+            .tasks
+            .iter()
+            .filter(|t| matches!(t.phase(), Some(Phase::Playing | Phase::Paused)))
+            .count();
         for index in 0..3 {
             if !self.empty_slot() {
                 let t = self.fresh();
                 self.append(t);
             }
-            self.task_mut().unwrap().play(index, true);
+            let preview = occupied + index < self.limit;
+            self.task_mut().unwrap().play(index, preview);
         }
         self.schedule();
         self.row = first;
@@ -149,8 +155,16 @@ impl Manager {
                 break;
             }
             if task.phase() == Some(Phase::Waiting) {
-                task.set_phase(Phase::Playing);
-                started.push(task.id);
+                if task
+                    .playback
+                    .as_ref()
+                    .is_some_and(|p| p.queued_while_paused)
+                {
+                    task.set_phase(Phase::Paused)
+                } else {
+                    task.set_phase(Phase::Playing);
+                    started.push(task.id);
+                }
                 playing += 1;
             }
         }

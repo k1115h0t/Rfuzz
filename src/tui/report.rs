@@ -45,7 +45,7 @@ impl Summary {
         if is_jsonl(path) {
             parse_lines(&bytes)
         } else {
-            decode(&bytes[..]).map(|s| vec![s])
+            decode(&bytes).map(|s| vec![s])
         }
     }
 }
@@ -88,6 +88,7 @@ fn parse_lines(bytes: &[u8]) -> Result<Vec<Summary>, Issue> {
         }
         records.push(decode(line).map_err(|e| match e {
             Issue::InvalidJson(_, c) => Issue::InvalidJson(i + 1, c),
+            Issue::WrongFormat => Issue::WrongRow(i + 1),
             e => e,
         })?);
     }
@@ -147,9 +148,8 @@ fn limited(reader: impl Read) -> Result<Vec<u8>, Issue> {
     }
     Ok(bytes)
 }
-fn decode(reader: impl Read) -> Result<Summary, Issue> {
-    let bytes = limited(reader)?;
-    let json = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+fn decode(bytes: &[u8]) -> Result<Summary, Issue> {
+    let json = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
     serde_json::from_slice(json).map_err(|e| {
         if e.is_data() {
             Issue::WrongFormat
@@ -164,6 +164,7 @@ pub(super) enum Issue {
     NotFile,
     TooLarge,
     WrongFormat,
+    WrongRow(usize),
     TooManyRows,
     InvalidJson(usize, usize),
     Io(io::ErrorKind),
@@ -182,6 +183,7 @@ impl Issue {
             Self::NotFile => m::NOT_FILE,
             Self::TooLarge => m::TOO_LARGE,
             Self::WrongFormat => m::FORMAT,
+            Self::WrongRow(line) => return format!("{} {line}", lang.t(m::ROW_FORMAT)),
             Self::TooManyRows => m::TOO_MANY_ROWS,
             Self::InvalidJson(r, c) => return format!("{} {r} / {c}", lang.t(m::INVALID)),
             Self::Io(NotFound) => m::NOT_FOUND,
@@ -216,7 +218,7 @@ mod tests {
         value["error_counts"] = serde_json::to_value(counts).unwrap();
         let mut json = Vec::new();
         crate::output::write_summary_json(&mut json, &value).unwrap();
-        let parsed = decode(&json[..]).unwrap();
+        let parsed = decode(&json).unwrap();
         assert_eq!(parsed.error_counts.unwrap().file_descriptor, 1);
     }
 
@@ -246,6 +248,6 @@ mod tests {
 
     #[test]
     fn reading_stops_at_the_limit_even_for_unbounded_input() {
-        assert_eq!(decode(io::repeat(b' ')).unwrap_err(), Issue::TooLarge);
+        assert_eq!(limited(io::repeat(b' ')).unwrap_err(), Issue::TooLarge);
     }
 }

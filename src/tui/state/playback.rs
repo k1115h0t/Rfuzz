@@ -29,6 +29,7 @@ impl Phase {
 
 pub struct Playback {
     pub phase: Phase,
+    pub queued_while_paused: bool,
     position: Duration,
     pub speed: usize,
     clip: usize,
@@ -43,6 +44,7 @@ impl Playback {
         let start = if preview { [66, 110, 0][index] } else { 0 };
         Self {
             phase: Phase::Playing,
+            queued_while_paused: false,
             position: Duration::from_secs(start),
             speed: 2,
             clip: index,
@@ -137,6 +139,7 @@ impl Task {
     }
     pub fn set_phase(&mut self, phase: Phase) {
         if let Some(p) = &mut self.playback {
+            p.queued_while_paused = phase == Phase::Waiting && p.phase == Phase::Paused;
             p.phase = phase;
             self.log(phase.label(), phase == Phase::Stopped);
         }

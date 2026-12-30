@@ -608,3 +608,84 @@ fn quick_start_slots_remain_visible_at_every_height() {
         ));
     }
 }
+
+#[test]
+fn ui_copy_uses_the_bilingual_catalog() {
+    // UI files can contain formatting syntax, key names and symbols, but no UI sentences.
+    for src in [
+        include_str!("ui/mod.rs"),
+        include_str!("ui/chrome.rs"),
+        include_str!("ui/compare.rs"),
+        include_str!("ui/dialogs.rs"),
+        include_str!("ui/overview.rs"),
+        include_str!("ui/views.rs"),
+        include_str!("ui/setup.rs"),
+        include_str!("ui/playback.rs"),
+    ] {
+        for line in src.lines().filter(|l| !l.trim_start().starts_with("//")) {
+            for literal in line.split('"').skip(1).step_by(2) {
+                assert!(
+                    !literal
+                        .chars()
+                        .any(|c| matches!(c, '\u{3400}'..='\u{9fff}')),
+                    "{literal}"
+                );
+                let words = literal
+                    .split_ascii_whitespace()
+                    .filter(|s| s.len() > 1 && s.chars().all(|c| c.is_ascii_alphabetic()))
+                    .count();
+                assert!(words < 2, "localize this text: {literal}");
+            }
+        }
+    }
+}
+#[test]
+fn menu_shortcuts_and_setup_guidance_trigger_the_same_action() {
+    let mut a = app();
+    a.command(Cmd::New);
+    key(&mut a, KeyCode::Char('o'));
+    assert!(a.picker.is_some());
+    key(&mut a, KeyCode::Esc);
+    let (_, targets) = screen(&a, 130, 30);
+    let action = targets.hit(103, 5).unwrap();
+    assert_eq!(action, action::Action::Run(Cmd::Open));
+    a.dispatch(action);
+    assert!(a.picker.is_some());
+    key(&mut a, KeyCode::Esc);
+    a.command(Cmd::New);
+    key(&mut a, KeyCode::Char('D'));
+    assert_eq!(a.manager.tasks.len(), 3);
+    a.command(Cmd::Quit);
+    assert!(screen(&a, 44, 10).0.contains("y 退出"));
+    key(&mut a, KeyCode::Char('n'));
+    assert!(!a.quit && a.dialog.is_none());
+}
+#[test]
+fn changing_demo_capacity_keeps_a_pause_and_new_waiting_clips_start_at_zero() {
+    use state::playback::Phase;
+    let mut a = app();
+    a.manager.limit = 1;
+    a.manager.demo();
+    assert_eq!(a.manager.tasks[1].data.as_ref().unwrap().completed, 0);
+    a.manager.limit = 2;
+    a.manager.schedule();
+    a.jump(2);
+    a.command(Cmd::Pause);
+    assert_eq!(a.manager.task().unwrap().phase(), Some(Phase::Paused));
+    a.manager.limit = 1;
+    a.manager.schedule();
+    assert_eq!(a.manager.task().unwrap().phase(), Some(Phase::Waiting));
+    a.manager.limit = 3;
+    a.manager.schedule();
+    assert_eq!(a.manager.task().unwrap().phase(), Some(Phase::Paused));
+}
+#[test]
+fn invalid_jsonl_reports_the_physical_line_and_missing_files_are_not_silenced() {
+    let dir = Sandbox::new("rows");
+    let row = serde_json::to_string(&report::Summary::sample(0)).unwrap();
+    let path = dir.write("invalid.jsonl", format!("{row}\n\n{{}}\n"));
+    let err = report::Summary::all(&path).unwrap_err();
+    assert_eq!(err, report::Issue::WrongRow(3));
+    assert!(err.message(Lang::En).ends_with("line 3"));
+    assert!(err.message(Lang::Zh).ends_with(" 3"));
+}

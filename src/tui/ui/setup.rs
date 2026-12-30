@@ -145,6 +145,8 @@ impl Ui<'_, '_> {
     fn setup_context(&mut self, area: Rect, task: &Task, cmd: Cmd, hint: Label) {
         let inside = self.panel(area, self.t(m::HOW_IT_WORKS), false);
         let [_, content, _] = Layout::horizontal([Length(1), Min(0), Length(1)]).areas(inside);
+        let [_, action, _] = Layout::vertical([Length(1), Length(1), Min(0)]).areas(content);
+        self.bind(action, Action::Run(cmd));
         let mut lines = vec![
             Line::from(""),
             Line::from(vec![

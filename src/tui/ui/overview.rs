@@ -6,7 +6,19 @@ impl Ui<'_, '_> {
     fn fields(&self, r: Rect) -> Vec<(Column, u16)> {
         use Column::*;
         let has_demo = self.a.manager.tasks.iter().any(|t| t.playback.is_some());
-        let mut cols = vec![(Order, 2), (Name, 0), (Status, 11), (Progress, 9)];
+        let mut cols = vec![
+            (Order, if r.width >= 78 { 5 } else { 2 }),
+            (Name, 0),
+            (Status, 11),
+            (
+                Progress,
+                if r.width >= 100 || (!has_demo && r.width >= 78) {
+                    18
+                } else {
+                    9
+                },
+            ),
+        ];
         if has_demo && r.width >= 88 {
             cols.push((Rate, 8))
         }
@@ -19,7 +31,14 @@ impl Ui<'_, '_> {
         }
         cols
     }
-    fn field(&self, col: Column, t: &Task, active: bool) -> Cell<'static> {
+    fn field(
+        &self,
+        col: Column,
+        t: &Task,
+        active: bool,
+        width: u16,
+        index: usize,
+    ) -> Cell<'static> {
         use Column::*;
         let s = t.data.as_ref();
         let p = t.playback.as_ref();
@@ -28,18 +47,35 @@ impl Ui<'_, '_> {
             Order => {
                 return Cell::from(
                     format!(
-                        "{}{}",
+                        "{}{}{}",
                         self.mark(active),
-                        if marked { self.sym("★", "+") } else { " " }
+                        if marked { self.sym("★", "+") } else { " " },
+                        if width >= 5 && index < 999 {
+                            format!("{:>3}", index + 1)
+                        } else {
+                            String::new()
+                        }
                     )
                     .fg(self.th.accent),
                 )
             }
-            Name => return Cell::from(clean(&t.label(self.a.lang))),
+            Name => return Cell::from(clip(&t.label(self.a.lang), width)),
             Status => {
                 return Cell::from(
                     format!("{} {}", self.status(t).0, self.t(t.status())).fg(self.status(t).1),
                 )
+            }
+            Progress if width >= 18 && s.is_some_and(|v| v.total > 0 && v.completed <= v.total) => {
+                let s = s.unwrap();
+                let used = (u128::from(s.completed) * 10 / u128::from(s.total)) as usize;
+                return Cell::from(
+                    Line::from(vec![
+                        self.sym("━", "=").repeat(used).fg(self.status(t).1),
+                        self.sym("─", "-").repeat(10 - used).fg(self.th.faint),
+                        Span::raw(format!(" {:>7}", pct(s.completed, s.total, self.dash()))),
+                    ])
+                    .right_aligned(),
+                );
             }
             Progress => s.map(|x| pct(x.completed, x.total, self.dash())),
             Rate => p
@@ -78,8 +114,22 @@ impl Ui<'_, '_> {
             self.line(inside, self.t(m::EMPTY).fg(self.th.dim));
             return;
         }
-        let [table, detail] =
-            Layout::vertical([Min(5), Length(if self.compact { 4 } else { 7 })]).areas(inside);
+        let spacious = !self.compact
+            && !self.a.ascii
+            && inside.width >= 78
+            && inside.height >= 18
+            && m.tasks.len() + 12 <= usize::from(inside.height)
+            && m.task().is_some_and(|t| t.playback.is_some());
+        let preview = if self.compact {
+            4
+        } else if spacious {
+            11
+        } else {
+            7
+        };
+        let [table, detail] = Layout::vertical([Min(5), Length(preview)]).areas(inside);
+        let [_, scroll] = Layout::vertical([Length(1), Min(0)]).areas(table);
+        let table = Self::data_area(table, scroll.height, m.tasks.len());
         let [head, body] = Layout::vertical([Length(1), Min(0)]).areas(table);
         let columns = self.fields(table);
         let widths: Vec<_> = columns
@@ -90,7 +140,11 @@ impl Ui<'_, '_> {
         let mut header = vec![];
         for ((field, _), &slot) in columns.iter().zip(buttons.iter()) {
             let label = if *field == Column::Order {
-                " #"
+                if slot.width >= 5 {
+                    "    #"
+                } else {
+                    " #"
+                }
             } else {
                 self.t(field.label())
             };
@@ -120,7 +174,8 @@ impl Ui<'_, '_> {
             let row = Row::new(
                 columns
                     .iter()
-                    .map(|(field, _)| self.field(*field, t, active)),
+                    .zip(buttons.iter())
+                    .map(|((field, _), button)| self.field(*field, t, active, button.width, i)),
             );
             entries.push(if active {
                 row.style(self.th.selected())
@@ -133,7 +188,7 @@ impl Ui<'_, '_> {
         }
         self.f
             .render_widget(Table::new(entries, widths).header(Row::new(header)), table);
-        self.scroll(body, m.tasks.len(), pos);
+        self.scroll(scroll, m.tasks.len(), pos);
         if let Some(t) = m.task() {
             self.preview(detail, t)
         }

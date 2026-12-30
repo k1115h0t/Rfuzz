@@ -106,6 +106,11 @@ impl Ui<'_, '_> {
     fn line<'a>(&mut self, r: Rect, s: impl Into<Line<'a>>) {
         self.f.render_widget(s.into(), r)
     }
+    // Reserve the last column only when a vertical scrollbar is actually visible.
+    fn data_area(area: Rect, visible: u16, len: usize) -> Rect {
+        let width = u16::from(visible >= 2 && len > usize::from(visible));
+        Layout::horizontal([Min(1), Length(width)]).split(area)[0]
+    }
     fn scroll(&mut self, r: Rect, len: usize, selected: usize) {
         if len > r.height as usize && r.height >= 2 {
             let mut state = ScrollbarState::new(len)
@@ -202,11 +207,17 @@ pub fn render(f: &mut Frame, a: &App, targets: &mut Targets) {
             .iter()
             .filter(|t| t.phase() == Some(Phase::Playing))
             .count();
-        f.render_widget(
-            Paragraph::new(format!("{}\n{} {playing}", a.t(m::SMALL), a.t(m::PLAYING)))
-                .wrap(Default::default()),
-            area,
-        );
+        let message = if matches!(a.dialog, Some(Dialog::Confirm(Cmd::Quit, _))) {
+            format!(
+                "{}\ny {}   n {}",
+                a.t(m::QUIT_TITLE),
+                a.t(m::QUIT),
+                a.t(m::CANCEL)
+            )
+        } else {
+            format!("{}\n{} {playing}", a.t(m::SMALL), a.t(m::PLAYING))
+        };
+        f.render_widget(Paragraph::new(message).wrap(Default::default()), area);
         return;
     }
     let r = layout::Regions::split(area, a.collapsed);
@@ -228,6 +239,14 @@ pub fn render(f: &mut Frame, a: &App, targets: &mut Targets) {
     ui.footer(r.bottom);
     if a.dialog.is_some() || a.picker.is_some() {
         ui.targets.0.clear();
+        let inactive = Style::new().fg(ui.th.faint).bg(ui.th.text).remove_modifier(
+            ratatui::style::Modifier::BOLD
+                | ratatui::style::Modifier::UNDERLINED
+                | ratatui::style::Modifier::REVERSED,
+        );
+        ui.f.buffer_mut().set_style(r.main, inactive);
+        ui.f.buffer_mut().set_style(r.side, inactive);
+        ui.f.buffer_mut().set_style(r.strip, inactive);
         if let Some(dialog) = &a.dialog {
             ui.dialog(area, dialog)
         } else if let Some(p) = &a.picker {

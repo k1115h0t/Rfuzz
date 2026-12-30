@@ -43,6 +43,10 @@ impl Ui<'_, '_> {
     }
     pub(super) fn demo_panel(&mut self, r: Rect, t: &Task) {
         let Some(p) = &t.playback else { return };
+        if r.height >= 11 && !self.a.ascii {
+            self.expanded_preview(r, t);
+            return;
+        }
         let title = format!(
             "{}   {}  {}",
             t.label(self.a.lang),
@@ -70,6 +74,68 @@ impl Ui<'_, '_> {
             );
         }
         self.line(info, format!(" {}", self.t(m::SIMULATED)).fg(self.th.dim));
+    }
+    fn expanded_preview(&mut self, r: Rect, t: &Task) {
+        let (Some(p), Some(s)) = (&t.playback, &t.data) else {
+            return;
+        };
+        let title = format!(
+            "{}   {}  {}",
+            self.t(m::PREVIEW),
+            clip(&t.label(self.a.lang), r.width.saturating_sub(32)),
+            self.t(t.status())
+        );
+        let inner = self.panel(r, &title, false);
+        let [_, body, _] = Layout::horizontal([Length(1), Min(1), Length(1)]).areas(inner);
+        let [progress, _, grid, _, note] =
+            Layout::vertical([Length(1), Length(1), Min(3), Length(1), Length(1)]).areas(body);
+        self.progress(progress, s);
+        let [summary, _, plot] = Layout::horizontal([Min(25), Length(3), Max(60)]).areas(grid);
+        let [heading, chart] = Layout::vertical([Length(1), Min(0)]).areas(plot);
+        self.line(
+            heading,
+            format!("{}   /   {}", self.t(m::RATE), self.t(m::HISTORY)).fg(self.th.dim),
+        );
+        let fields = [m::RATE, m::ELAPSED, m::REMAIN, m::SPEED, m::ERRORS];
+        let values = [
+            format!("{}/s", p.rate()),
+            time(p.elapsed()),
+            if p.phase == Phase::Playing {
+                time(p.remaining())
+            } else {
+                self.dash().to_string()
+            },
+            p.speed_label(),
+            number(s.errors),
+        ];
+        for ((field, value), &line) in fields.into_iter().zip(values).zip(rows(summary, 5).iter()) {
+            let [name, number] = Layout::horizontal([Fill(1), Fill(1)]).areas(line);
+            self.line(name, self.t(field).fg(self.th.dim));
+            let tone = if field == m::RATE {
+                self.status(t).1
+            } else if field == m::ERRORS && s.errors > 0 {
+                self.th.err
+            } else {
+                self.th.text
+            };
+            self.line(number, Line::from(value.fg(tone)).right_aligned());
+        }
+        if p.phase == Phase::Waiting {
+            self.line(chart, self.t(m::WAIT_TURN).fg(self.th.warn));
+        } else {
+            let history = p.history();
+            let start = history.len().saturating_sub(chart.width as usize);
+            let [_, aligned] =
+                Layout::horizontal([Min(0), Length(history.len().min(chart.width.into()) as u16)])
+                    .areas(chart);
+            self.f.render_widget(
+                Sparkline::default()
+                    .data(&history[start..])
+                    .style(Style::new().fg(self.th.dim)),
+                aligned,
+            );
+        }
+        self.line(note, self.t(m::SIMULATED).fg(self.th.dim));
     }
     pub(super) fn timeline(&mut self, r: Rect, t: &Task, errors: bool) {
         let Some(p) = &t.playback else { return };

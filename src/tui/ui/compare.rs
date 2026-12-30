@@ -55,6 +55,8 @@ impl Ui<'_, '_> {
                 body,
             );
         } else {
+            let [_, scroll] = Layout::vertical([Length(1), Min(0)]).areas(body);
+            let body = Self::data_area(body, scroll.height, FIELDS.len());
             let [_, list] = Layout::vertical([Length(1), Min(0)]).areas(body);
             let width = if inner.width >= 72 { 13 } else { 9 };
             let widths = [
@@ -132,7 +134,7 @@ impl Ui<'_, '_> {
             }
             self.f
                 .render_widget(Table::new(data, widths).header(header), body);
-            self.scroll(list, FIELDS.len(), c.cursor);
+            self.scroll(scroll, FIELDS.len(), c.cursor);
         }
         self.line(state, format!(" {}", self.t(m::FROZEN)).fg(self.th.dim));
         self.buttons(

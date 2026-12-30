@@ -33,7 +33,7 @@ impl Ui<'_, '_> {
         self.f
             .render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), body);
     }
-    fn progress(&mut self, r: Rect, s: &super::super::report::Summary) {
+    pub(super) fn progress(&mut self, r: Rect, s: &super::super::report::Summary) {
         let text = format!(
             " {} / {}  {} ",
             number(s.completed),
@@ -110,6 +110,8 @@ impl Ui<'_, '_> {
         let [table, detail] =
             Layout::horizontal([Min(10), Length(if self.wide { 38 } else { 0 })]).areas(body);
         let inside = self.panel(table, self.t(t.tab.label()), true);
+        let [_, scroll] = Layout::vertical([Length(1), Min(1)]).areas(inside);
+        let inside = Self::data_area(inside, scroll.height, t.len());
         let [_, list] = Layout::vertical([Length(1), Min(1)]).areas(inside);
         let start = if errors { 7 } else { 0 };
         let range = window(t.cursor(), t.len(), list.height);
@@ -168,7 +170,7 @@ impl Ui<'_, '_> {
         .style(Style::new().fg(self.th.dim));
         self.f
             .render_widget(Table::new(values, widths).header(heading), inside);
-        self.scroll(list, t.len(), t.cursor());
+        self.scroll(scroll, t.len(), t.cursor());
         if self.wide {
             let panel = self.panel(detail, self.t(m::DETAIL), false);
             self.detail(panel, t);

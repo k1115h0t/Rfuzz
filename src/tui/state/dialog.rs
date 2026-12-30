@@ -79,8 +79,8 @@ impl ListKind {
         }
         if self == Self::Task {
             return vec![
-                Rename, Clone, Reload, Export, PlaySample, Pause, Stop, Faster, Slower, Restart,
-                Up, Down, Remove,
+                Rename, Clone, Reload, Compare, Export, PlaySample, Pause, Stop, Faster, Slower,
+                Restart, Up, Down, Remove,
             ];
         }
         let mut entries: Vec<_> = Cmd::ALL

@@ -5,7 +5,13 @@ use unicode_width::UnicodeWidthStr;
 impl Ui<'_, '_> {
     pub(super) fn header(&mut self, area: Rect) {
         let m = &self.a.manager;
-        let right = if area.width >= 100 { 49 } else { 26 };
+        let right = if area.width >= 100 {
+            49
+        } else if self.a.lang == m::Lang::En {
+            22
+        } else {
+            18
+        };
         let [stats, actions] = Layout::horizontal([Min(1), Length(right)]).areas(area);
         let mut spans = vec![
             " rfuzz  ".fg(self.th.text).bold(),
@@ -23,9 +29,16 @@ impl Ui<'_, '_> {
             .filter(|t| t.phase() == Some(Phase::Waiting))
             .count();
         if playing > 0 || queued > 0 {
-            spans.push(format!("  {} {playing}", self.t(m::PLAYING)).fg(self.th.ok));
-            if queued > 0 {
-                spans.push(format!("  {} {queued}", self.t(m::WAITING)).fg(self.th.warn));
+            if stats.width < 48 {
+                spans.push(format!("  {} {playing}", self.sym("●", "*")).fg(self.th.ok));
+                if queued > 0 {
+                    spans.push(format!("  {} {queued}", self.sym("◌", "o")).fg(self.th.warn));
+                }
+            } else {
+                spans.push(format!("  {} {playing}", self.t(m::PLAYING)).fg(self.th.ok));
+                if queued > 0 {
+                    spans.push(format!("  {} {queued}", self.t(m::WAITING)).fg(self.th.warn));
+                }
             }
             if stats.width >= 70 {
                 let rate: u64 = m
@@ -59,6 +72,33 @@ impl Ui<'_, '_> {
         let tail = if self.a.lang == m::Lang::Zh { 18 } else { 22 };
         let [base, end] = Layout::horizontal([Min(0), Length(tail)]).areas(r);
         self.hints(end, &[Palette, Help], true);
+        if self.a.dialog.is_some() || self.a.picker.is_some() {
+            self.f.render_widget(Clear, r);
+            if let Some((msg, _, err)) = &self.a.notice {
+                self.line(
+                    r,
+                    format!(" {}", clip(msg, r.width.saturating_sub(1))).fg(if *err {
+                        self.th.bad
+                    } else {
+                        self.th.text
+                    }),
+                );
+            } else {
+                let caption = if self.a.typing() {
+                    m::EDIT_TIP
+                } else if matches!(self.a.dialog, Some(Dialog::Confirm(..)))
+                    || matches!(&self.a.dialog,Some(Dialog::Save(s)) if s.overwrite)
+                {
+                    m::CONFIRM_TIP
+                } else if matches!(&self.a.dialog, Some(Dialog::Compare(_))) {
+                    m::COMPARE_TIP
+                } else {
+                    m::MENU_TIP
+                };
+                self.line(r, format!(" {}", self.t(caption)).fg(self.th.dim))
+            }
+            return;
+        }
         if let Some((msg, _, err)) = &self.a.notice {
             self.line(
                 base,
@@ -83,9 +123,16 @@ impl Ui<'_, '_> {
         } else if m.task().is_some_and(|t| t.tab == Tab::Setup) {
             &[Move, Enter, Overview, New, SaveSession, Language, Quit]
         } else if m.task().is_some_and(Task::in_progress) {
-            &[Pause, Stop, Enter, Overview, Menu, Quit]
+            &[Pause, Stop, Enter, Overview, Compare, Export, Menu, Quit]
+        } else if m
+            .task()
+            .is_some_and(|t| matches!(t.source, Source::File(_)) && t.data.is_some())
+        {
+            &[Enter, Compare, Export, Overview, Reload, Open, Menu, Quit]
         } else {
-            &[Move, Enter, Overview, Export, Menu, Open, New, Quit]
+            &[
+                Move, Enter, Overview, Compare, Export, Menu, Open, New, Quit,
+            ]
         };
         self.hints(base, hints, false)
     }
@@ -202,10 +249,25 @@ impl Ui<'_, '_> {
             let active = m.active == Some(task.id);
             let (icon, color) = self.status(task);
             let [title, detail] = Layout::vertical([Length(1), Min(0)]).areas(*r);
-            let name = if narrow {
-                format!("{}", (i + 1) % 10)
+            let badge = if task.unread > 0 {
+                format!(" +{} ", task.unread)
             } else {
-                format!(" {}", clip(&task.label(a.lang), r.width.saturating_sub(4)))
+                String::new()
+            };
+            let name = if narrow {
+                if i < 99 {
+                    format!("{}", i + 1)
+                } else {
+                    self.sym("…", ".").into()
+                }
+            } else {
+                format!(
+                    " {}",
+                    clip(
+                        &task.label(a.lang),
+                        r.width.saturating_sub(4 + badge.width() as u16)
+                    )
+                )
             };
             let line = Line::from(vec![
                 self.mark(active).fg(self.th.accent),
@@ -222,10 +284,7 @@ impl Ui<'_, '_> {
             );
             if !narrow {
                 if task.unread > 0 {
-                    self.line(
-                        title,
-                        Line::from(format!(" +{} ", task.unread).fg(self.th.info)).right_aligned(),
-                    )
+                    self.line(title, Line::from(badge.fg(self.th.info)).right_aligned())
                 }
                 self.line(detail, self.second(task));
             }
@@ -255,16 +314,46 @@ impl Ui<'_, '_> {
         self.bind(start, Action::Jump(0));
         let count = (items.width / 15).max(1);
         let range = window(m.current(), m.tasks.len(), count);
+        let arrows = u16::from(range.len() < m.tasks.len()) * 2;
+        let [prev, items, next] =
+            Layout::horizontal([Length(arrows), Min(1), Length(arrows)]).areas(items);
+        if arrows > 0 {
+            self.line(prev, self.sym("‹ ", "[ ").fg(self.th.accent));
+            self.line(next, self.sym(" ›", " ]").fg(self.th.accent));
+            self.bind(prev, Action::Run(Cmd::Previous));
+            self.bind(next, Action::Run(Cmd::Next));
+        }
         let slots = Layout::horizontal(std::iter::repeat_n(Fill(1), count as usize)).split(items);
         for (index, slot) in range.zip(slots.iter()) {
             let task = &m.tasks[index];
             let (icon, color) = self.status(task);
             let active = m.active == Some(task.id);
-            let name = clip(&task.label(self.a.lang), slot.width.saturating_sub(4));
+            let suffix = if task.unread > 0 {
+                format!(" +{}", task.unread)
+            } else if let Some(s) = &task.data {
+                if s.total > 0 && s.completed <= s.total {
+                    format!(" {}%", u128::from(s.completed) * 100 / u128::from(s.total))
+                } else {
+                    String::new()
+                }
+            } else {
+                String::new()
+            };
+            let prefix = format!("{}{} ", self.mark(active), icon);
+            let available = slot.width.saturating_sub(prefix.width() as u16 + 1);
+            let name = clip(
+                &task.label(self.a.lang),
+                available.saturating_sub(suffix.width() as u16),
+            );
             let line = Line::from(vec![
                 self.mark(active).fg(self.th.accent),
                 icon.fg(color),
                 Span::raw(format!(" {name}")),
+                suffix.fg(if task.unread > 0 {
+                    self.th.info
+                } else {
+                    self.th.dim
+                }),
             ]);
             self.line(
                 *slot,

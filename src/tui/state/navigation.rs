@@ -89,6 +89,23 @@ impl App {
                 self.dispatch(Action::Swap);
                 return;
             }
+            if let Some(Dialog::List(kind, ..)) = &self.dialog {
+                if let Some(Action::Run(cmd)) = keymap::translate(k) {
+                    if !matches!(
+                        cmd,
+                        Cmd::Enter | Cmd::Back | Cmd::Focus | Cmd::Help | Cmd::Move
+                    ) && kind.items("").contains(&cmd)
+                    {
+                        if let Some(reason) = cmd.disabled(self) {
+                            self.fail(reason)
+                        } else {
+                            self.dialog = None;
+                            self.command(cmd);
+                        }
+                        return;
+                    }
+                }
+            }
             if let Some(d) = &self.dialog {
                 match k.code {
                     Char('y' | 'Y') if matches!(d, Dialog::Confirm(..)) => {
@@ -255,9 +272,10 @@ impl App {
             }
             Action::Move(n) => p.move_by(n),
             Action::File(i) => {
-                if p.input.is_none() {
-                    p.select(i)
+                if p.input.take().is_some() {
+                    p.cursor = 0;
                 }
+                p.select(i)
             }
             Action::Filter => {
                 p.input = None;
